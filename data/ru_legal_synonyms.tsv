@@ -1,0 +1,21 @@
+# Seed thesaurus for query-side expansion (rustrag search --synonyms).
+#
+# Format: canonical<TAB>variant, one pair per line. Repeated canonicals extend
+# the same group. This is a small, deliberately conservative seed: it covers the
+# lexical gaps that hurt a bag-of-words legal search most, not a full legal
+# thesaurus. Tune it on your own queries; expansion terms are scored at half
+# weight, so a wrong pair costs recall less than a missing one.
+#
+# Code names (ГК РФ / Гражданский кодекс Российской Федерации) are NOT listed
+# here: the keyword field folds them into one term (gk_rf) on both sides.
+
+увольнение	уволить
+увольнение	расторжение трудового договора
+увольнение	прекращение трудового договора
+уволить	расторгнуть трудовой договор
+работник	сотрудник
+работник	служащий
+работодатель	наниматель
+недвижимость	недвижимое имущество
+аренда	наём имущества
+задаток	обеспечительный платёж

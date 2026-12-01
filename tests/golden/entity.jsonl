@@ -1,0 +1,552 @@
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "_\" ООО", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "_\" ООО"}
+{"text": "\u000b.", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": ".ООО", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ".ООО"}
+{"text": "\t", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "知识图谱 公司 系统", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "知识图谱公司系统"}
+{"text": "”<P />＊－ ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "*-"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "－ —", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "- -"}
+{"text": " <P />' .", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "' ."}
+{"text": "<P />\f\t.\"", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ".\""}
+{"text": "🙂</p><br/>Москва—столица", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "🙂\n\nМосква-столица"}
+{"text": "／ 知识图谱", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "/ 知识图谱"}
+{"text": "数据 data 公司", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "数据data公司"}
+{"text": "”１２３’＋ ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "”123’+"}
+{"text": "_　  ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "_"}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "苹果 苹果 苹果", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "苹果苹果苹果"}
+{"text": "\r\n.‘-", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ".‘-"}
+{"text": "Apple 123 苹果 知识图谱 苹果", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Apple 123苹果知识图谱苹果"}
+{"text": "／", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "/"}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "＊4.2.1\n'", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "*4.2.1\n'"}
+{"text": "москвы \u000b（ёлка", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "москвы\n\n(ёлка"}
+{"text": "１２３\"\"", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "123\"\""}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "Москвамосквы", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Москвамосквы"}
+{"text": "   _\u000b4.2.1", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "_\u000b4.2.1"}
+{"text": "＋知识图谱", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "+知识图谱"}
+{"text": "@4.2.10苹果—", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "@4.2.10苹果-"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "«Ромашка»\u000b", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "«Ромашка»"}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "＊", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "*"}
+{"text": " </br>’’</p>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "\r\n》", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "》"}
+{"text": "@《 ＡＢＣ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "@《 ABC"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "@москвы\"—", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "@москвы\"-"}
+{"text": "／Corp4.2.1", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "/Corp4.2.1"}
+{"text": "Apple-＊知识图谱", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Apple-*知识图谱"}
+{"text": "4.2.14.2.10.", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "4.2.14.2.10."}
+{"text": "Москва—столица", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Москва-столица"}
+{"text": "知识图谱 系统", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "知识图谱系统"}
+{"text": "\t’ ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "／\n</br>／Иванов И. И.4.2.10", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "/\n\n/Иванов И. И.4.2.10"}
+{"text": "4Иванов И. И.москвы\f<br> ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "4Иванов И. И.москвы"}
+{"text": "’4.2.1\r\n", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "'Иванов И. И.", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "'Иванов И. И."}
+{"text": "ёлкаＡＢＣ.知识图谱\f", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "ёлкаABC.知识图谱"}
+{"text": "'１２３\"－</p>Acme", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "'123\"-Acme"}
+{"text": "ＡＢＣ«Ромашка»", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "ABC«Ромашка»"}
+{"text": "__<br>\r\n", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "__"}
+{"text": "4 ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "知识图谱 知识图谱", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "知识图谱知识图谱"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "》-ООО_@  ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "》-ООО_@"}
+{"text": "Москва", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Москва"}
+{"text": "<P />-​", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "-​"}
+{"text": " москвы", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "москвы"}
+{"text": "－</p>＊１２３\t<br />", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "-\n*123"}
+{"text": "　<P />（”", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "("}
+{"text": "Acme“_42</br>苹果", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Acme“_42苹果"}
+{"text": "", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "4　　", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "\r\n—<br/>", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "-"}
+{"text": "</p><br/></p> ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "<br/>－<br>4.2.10", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "-\n4.2.10"}
+{"text": "424.2.10 \t_", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "424.2.10 \t_"}
+{"text": "  ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "<p>42</p> \n.", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "42 ."}
+{"text": "42 ＡＢＣИванов И. И.", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "42 ABCИванов И. И."}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "‘》", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "》"}
+{"text": "Apple@１２３", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "Apple@123"}
+{"text": "／　》’ＡＢＣ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "/ 》’ABC"}
+{"text": "", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "Apple 数据 公司 系统 苹果", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Apple数据公司系统苹果"}
+{"text": "ООО", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "ООО"}
+{"text": "／\u000bCorp ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "/\nCorp"}
+{"text": "Москва—столица42《​​", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Москва-столица42《​​"}
+{"text": "\f<br><br />／42</p>", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "/42"}
+{"text": "”》苹果@　4.2.1", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "》苹果@ 4.2.1"}
+{"text": "Apple 123 知识图谱 苹果", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Apple 123知识图谱苹果"}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "data data data 知识图谱 数据", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "data data data知识图谱数据"}
+{"text": "１２３4.2.1\u000b", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "1234.2.1"}
+{"text": "    Acme", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Acme"}
+{"text": " <br />", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "</br>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "<br>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "Иванов И. И.«Ромашка».知识图谱‘", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Иванов И. И.«Ромашка».知识图谱"}
+{"text": "<br/>＊  ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "*"}
+{"text": "data苹果", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "data苹果"}
+{"text": "<BR >—／", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "-/"}
+{"text": "－\"", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "-\""}
+{"text": "知识图谱（", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "知识图谱("}
+{"text": "4.2​  42\t", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "4.2​  42"}
+{"text": "", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": " </br>苹果公司", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "苹果公司"}
+{"text": "／@ёлка ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "/@ёлка"}
+{"text": "’（", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "("}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "苹果知识图谱", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "苹果知识图谱"}
+{"text": " <p><br/>（／ ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "(/"}
+{"text": "‘ ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "</br>／</br> ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "/"}
+{"text": "Apple 知识图谱 123 Apple", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Apple知识图谱123 Apple"}
+{"text": "​4.2</br>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "​4.2"}
+{"text": "—Corp＋<BR >", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "-Corp+"}
+{"text": "4.2.1«Ромашка»\u000b</br>", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "4.2.1«Ромашка»"}
+{"text": "”", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "”"}
+{"text": " ‘ёлкаИванов И. И.", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "‘ёлкаИванов И. И."}
+{"text": "", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "数据 公司 知识图谱 系统", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "数据公司知识图谱系统"}
+{"text": " <br>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "苹果   ”\r\nмосквы", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "苹果 москвы"}
+{"text": "Corp<br>", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Corp"}
+{"text": " \n", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "<P />　", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "@", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "@"}
+{"text": "－</br>_</p>«Ромашка»", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "-\n_\n«Ромашка»"}
+{"text": "＊\r\n", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "*"}
+{"text": "苹果москвы\r\n—'", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "苹果москвы\n-'"}
+{"text": " \t公司\u000b</br>＋", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "公司\n\n+"}
+{"text": "4.2.1'", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "4.2.1'"}
+{"text": "<br />.＋", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ".+"}
+{"text": "Corp苹果«Ромашка»　）", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "Corp苹果«Ромашка» )"}
+{"text": "москвыёлка", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "москвыёлка"}
+{"text": "’Corp4.2ёлка<P />", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Corp4.2ёлка"}
+{"text": "／  ёлкаＡＢＣ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "/  ёлкаABC"}
+{"text": "— 4－_", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "- 4-_"}
+{"text": "Apple<p>   ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Apple"}
+{"text": " ОООМосква—столица ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "ОООМосква-столица"}
+{"text": "《", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "《"}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "123 系统 知识图谱 数据", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "123系统知识图谱数据"}
+{"text": " <br />‘  ＋", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "+"}
+{"text": "　<p>《  ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "《"}
+{"text": "data 公司 公司 苹果 data", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "data公司公司苹果data"}
+{"text": "１２３</br>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "123"}
+{"text": "<P /><br />CorpApple”", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "CorpApple"}
+{"text": "\r\n＋＋", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "++"}
+{"text": "苹果 公司 123 苹果", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "苹果公司123苹果"}
+{"text": "", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "系统 知识图谱 数据 系统", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "系统知识图谱数据系统"}
+{"text": "知识图谱\r\n​Apple\n", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "知识图谱\n​Apple"}
+{"text": "<BR ><BR >42Apple", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "42Apple"}
+{"text": "　＊　公司＊4.2", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "*公司*4.2"}
+{"text": "4.2.10🙂Иванов И. И.москвы", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "4.2.10🙂Иванов И. И.москвы"}
+{"text": "'\f", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "'"}
+{"text": " </br>１２３", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "123"}
+{"text": "\"", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "\""}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "42公司<br>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "42公司"}
+{"text": "​", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "​"}
+{"text": "<br>－—", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "--"}
+{"text": "＋​ ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "+​"}
+{"text": "<br>公司Acme＋.", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "公司Acme+."}
+{"text": "\tМоскваCorp　\f", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "МоскваCorp"}
+{"text": "Apple 苹果 知识图谱", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Apple苹果知识图谱"}
+{"text": "／‘ёлка'", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "/ёлка'"}
+{"text": "‘Москва ＊москвыёлка", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Москва *москвыёлка"}
+{"text": " \u000b", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "москвы", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "москвы"}
+{"text": "‘<br/>🙂<BR >１２３—", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "‘\n🙂\n123-"}
+{"text": ".Apple", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ".Apple"}
+{"text": "Apple data 苹果", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Apple data苹果"}
+{"text": "   <br />", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": " ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "‘", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "‘"}
+{"text": "\tИванов И. И.", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Иванов И. И."}
+{"text": " 》’\nМосква＊", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "》\nМосква*"}
+{"text": "Иванов И. И.Acme@", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Иванов И. И.Acme@"}
+{"text": "<BR >》  知识图谱Москва—столица", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "》  知识图谱Москва-столица"}
+{"text": "​", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "​"}
+{"text": "‘", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "Москва", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Москва"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "／Corp\t”", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "/Corp\t”"}
+{"text": "4.2.1", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "4.2.1　4.2.1—》\f", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "4.2.1 4.2.1-》"}
+{"text": "ＡＢＣ@ <P />«Ромашка»", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "ABC@\n«Ромашка»"}
+{"text": "4.2.1‘）", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "4.2.1‘\n)"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "🙂москвы🙂</p>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "🙂москвы🙂"}
+{"text": "<br />”4.2ＡＢＣ　", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "4.2ABC"}
+{"text": "москвы ＋ООО＋«Ромашка»", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "москвы +ООО+«Ромашка»"}
+{"text": "\u000b", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "公司\nＡＢＣёлка_", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "公司\nABCёлка_"}
+{"text": "公司«Ромашка»🙂＋／", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "公司«Ромашка»🙂+/"}
+{"text": "Apple", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Apple"}
+{"text": "）4.2.10", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ")4.2.10"}
+{"text": "公司\u000b", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "公司"}
+{"text": "苹果系统公司系统苹果", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "苹果系统公司系统苹果"}
+{"text": " ＡＢＣ_\r\n«Ромашка»", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "ABC_\n«Ромашка»"}
+{"text": "'", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "'"}
+{"text": "</br>Москва—столица<br />", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Москва-столица"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "ООО＊", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "ООО*"}
+{"text": "<br>ёлка", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "ёлка"}
+{"text": "《", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "《"}
+{"text": "", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "<BR >—　4.2\r\n公司", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "- 4.2公司"}
+{"text": ".Иванов И. И.", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ".Иванов И. И."}
+{"text": "\f", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "ОООApple公司《１２３", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "ОООApple公司《123"}
+{"text": "4.2＊　\f", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "4.2*"}
+{"text": "<br><br>Apple </p>ООО", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Apple ООО"}
+{"text": "Москва  ＋<BR >@", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Москва +@"}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "数据 data Apple data", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "数据data Apple data"}
+{"text": "苹果.＋<br>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "苹果.+"}
+{"text": "4Apple4.2.10", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "4Apple4.2.10"}
+{"text": "", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "<br />", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": " <P />", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": " —44.2.1042", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "-44.2.1042"}
+{"text": "Apple公司123data", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Apple公司123data"}
+{"text": "公司 系统 Apple 公司 Apple", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "公司系统Apple公司Apple"}
+{"text": "</p></br>  ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "‘", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "‘"}
+{"text": " .—苹果＊", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ".-苹果*"}
+{"text": " ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "ООО＋Apple <br />Иванов И. И.", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "ООО+Apple\n\nИванов И. И."}
+{"text": "42🙂4.2.10​", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "42🙂4.2.10​"}
+{"text": "", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "</br>\n－\u000b  <BR >", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "-"}
+{"text": " ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "－</br>4.2.14.2.10”", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "-4.2.14.2.10"}
+{"text": "<br />", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "　</p><br></p>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "《_", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "《\n_"}
+{"text": "／", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "/"}
+{"text": "<br />　", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "／<br/>\"🙂", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "/\"🙂"}
+{"text": "\r\n<P />  <p>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "<br />Acme（ＡＢＣ　１２３", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Acme(ABC 123"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "数据 苹果 系统 苹果", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "数据苹果系统苹果"}
+{"text": "》@ёлка", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "》@ёлка"}
+{"text": "<P />«Ромашка»／-4.2", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "«Ромашка»/-4.2"}
+{"text": "4“苹果》\t", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "4苹果》"}
+{"text": "</br>Москва” ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Москва”"}
+{"text": "　Corp", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Corp"}
+{"text": "’Москва", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Москва"}
+{"text": "公司 系统 系统 数据", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "公司系统系统数据"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "”Москва—столица", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "Москва-столица"}
+{"text": "</br>4.2.10", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "4.2.10"}
+{"text": "苹果_“Москва—столица公司", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "苹果_“Москва-столица公司"}
+{"text": "ООО知识图谱'\"", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "ООО知识图谱'\""}
+{"text": "－'", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "-'"}
+{"text": "<P />", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "\"Corp4.2＊（", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "\"Corp4.2*("}
+{"text": "«Ромашка»", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "«Ромашка»"}
+{"text": " Москваёлкамосквы）", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Москваёлкамосквы)"}
+{"text": "——", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "--"}
+{"text": "<br>知识图谱 ООО", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "知识图谱 ООО"}
+{"text": "🙂4.2.1<P />＋", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "🙂4.2.1+"}
+{"text": "系统 系统 苹果 data 苹果", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "系统系统苹果data苹果"}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": ".", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "\f4.2.10​<br />", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "4.2.10​"}
+{"text": "”<br/><p>' ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "'"}
+{"text": "Иванов И. И.\fООО", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "Иванов И. И.\nООО"}
+{"text": "数据 Apple", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "数据Apple"}
+{"text": "Иванов И. И.）4.2.10«Ромашка»", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "Иванов И. И.)4.2.10«Ромашка»"}
+{"text": "ＡＢＣ“42", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "ABC42"}
+{"text": "<p>42\f", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": ""}
+{"text": "）“🙂\"\f“", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ")🙂\""}
+{"text": "</br>\r\n＊</br>-", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "*-"}
+{"text": "\"<br/>🙂ＡＢＣ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "\"🙂ABC"}
+{"text": "＊", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "*"}
+{"text": "／", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "/"}
+{"text": " -／🙂", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "-/🙂"}
+{"text": "数据 知识图谱 公司 data", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "数据知识图谱公司data"}
+{"text": "苹果 苹果 数据", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "苹果苹果数据"}
+{"text": "<BR >", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": ""}
+{"text": "", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "－", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "-"}
+{"text": "知识图谱-4.2🙂", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "知识图谱-4.2🙂"}
+{"text": "\u000b42 ​", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "42 ​"}
+{"text": "ＡＢＣ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "ABC"}
+{"text": "<br />", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": " \n<br />", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": ""}
+{"text": "", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": ""}
+{"text": "<p>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "<p>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": "<p>", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "<p>", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "<p>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "<p>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": "</p >", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "</p >", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": "</p >", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "</p >", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "</p >", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "</p >", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": "<p/ >", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "<p/ >", "curated": true}
+{"text": "<p/ >", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "<p/ >", "curated": true}
+{"text": "<p/ >", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "<p/ >", "curated": true}
+{"text": "<p/ >", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "<p/ >", "curated": true}
+{"text": "<p/ >", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "<p/ >", "curated": true}
+{"text": "<p/ >", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "<p/ >", "curated": true}
+{"text": "<b>bold</b>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "<b>bold</b>", "curated": true}
+{"text": "<b>bold</b>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "<b>bold</b>", "curated": true}
+{"text": "<b>bold</b>", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "<b>bold</b>", "curated": true}
+{"text": "<b>bold</b>", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "<b>bold</b>", "curated": true}
+{"text": "<b>bold</b>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "<b>bold</b>", "curated": true}
+{"text": "<b>bold</b>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "<b>bold</b>", "curated": true}
+{"text": "<br/>x", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "x", "curated": true}
+{"text": "<br/>x", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "x", "curated": true}
+{"text": "<br/>x", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "x", "curated": true}
+{"text": "<br/>x", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "x", "curated": true}
+{"text": "<br/>x", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "x", "curated": true}
+{"text": "<br/>x", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "x", "curated": true}
+{"text": "ＡＢＣ－１２３", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "ABC-123", "curated": true}
+{"text": "ＡＢＣ－１２３", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "ABC-123", "curated": true}
+{"text": "ＡＢＣ－１２３", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "ABC-123", "curated": true}
+{"text": "ＡＢＣ－１２３", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "ABC-123", "curated": true}
+{"text": "ＡＢＣ－１２３", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "ABC-123", "curated": true}
+{"text": "ＡＢＣ－１２３", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "ABC-123", "curated": true}
+{"text": "Ａ！", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "A！", "curated": true}
+{"text": "Ａ！", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "A！", "curated": true}
+{"text": "Ａ！", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "A！", "curated": true}
+{"text": "Ａ！", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "A！", "curated": true}
+{"text": "Ａ！", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "A！", "curated": true}
+{"text": "Ａ！", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "A！", "curated": true}
+{"text": "“\"a\"”", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "\"a\"", "curated": true}
+{"text": "“\"a\"”", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "\"a\"", "curated": true}
+{"text": "“\"a\"”", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "\"a\"", "curated": true}
+{"text": "“\"a\"”", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "\"a\"", "curated": true}
+{"text": "“\"a\"”", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "\"a\"", "curated": true}
+{"text": "“\"a\"”", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "\"a\"", "curated": true}
+{"text": "《书》", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "书", "curated": true}
+{"text": "《书》", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "书", "curated": true}
+{"text": "《书》", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "书", "curated": true}
+{"text": "《书》", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "书", "curated": true}
+{"text": "《书》", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "书", "curated": true}
+{"text": "《书》", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "书", "curated": true}
+{"text": "《书《》》", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "《书《》》", "curated": true}
+{"text": "《书《》》", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "《书《》》", "curated": true}
+{"text": "《书《》》", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "《书《》》", "curated": true}
+{"text": "《书《》》", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "《书《》》", "curated": true}
+{"text": "《书《》》", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "《书《》》", "curated": true}
+{"text": "《书《》》", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "《书《》》", "curated": true}
+{"text": "'a'", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a", "curated": true}
+{"text": "'a'", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a", "curated": true}
+{"text": "'a'", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a", "curated": true}
+{"text": "'a'", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a", "curated": true}
+{"text": "'a'", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a", "curated": true}
+{"text": "'a'", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a", "curated": true}
+{"text": "'a'b'", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "'a'b'", "curated": true}
+{"text": "'a'b'", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "'a'b'", "curated": true}
+{"text": "'a'b'", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "'a'b'", "curated": true}
+{"text": "'a'b'", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "'a'b'", "curated": true}
+{"text": "'a'b'", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "'a'b'", "curated": true}
+{"text": "'a'b'", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "'a'b'", "curated": true}
+{"text": "苹果\n公司", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "苹果公司", "curated": true}
+{"text": "苹果\n公司", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "苹果公司", "curated": true}
+{"text": "苹果\n公司", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "苹果公司", "curated": true}
+{"text": "苹果\n公司", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "苹果\n公司", "curated": true}
+{"text": "苹果\n公司", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "苹果\n公司", "curated": true}
+{"text": "苹果\n公司", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "苹果\n公司", "curated": true}
+{"text": "Apple 苹果", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Apple苹果", "curated": true}
+{"text": "Apple 苹果", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "Apple苹果", "curated": true}
+{"text": "Apple 苹果", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Apple苹果", "curated": true}
+{"text": "Apple 苹果", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Apple苹果", "curated": true}
+{"text": "Apple 苹果", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Apple苹果", "curated": true}
+{"text": "Apple 苹果", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "Apple苹果", "curated": true}
+{"text": "Иванов И.", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Иванов И.", "curated": true}
+{"text": "Иванов И.", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "Иванов И.", "curated": true}
+{"text": "Иванов И.", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Иванов И.", "curated": true}
+{"text": "Иванов И.", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Иванов И.", "curated": true}
+{"text": "Иванов И.", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Иванов И.", "curated": true}
+{"text": "Иванов И.", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "Иванов И.", "curated": true}
+{"text": "5 5", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "5 5", "curated": true}
+{"text": "5 5", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "5 5", "curated": true}
+{"text": "5 5", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "5 5", "curated": true}
+{"text": "5 5", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "5 5", "curated": true}
+{"text": "5 5", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "5 5", "curated": true}
+{"text": "5 5", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "5 5", "curated": true}
+{"text": " 5", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": " 5", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": " 5", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": " 5", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": " 5", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": " 5", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": "4.2.1", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "4.2.1", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": "4.2.1", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "4.2.1", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "4.2.1", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "4.2.1", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": "4.2.10", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "4.2.10", "curated": true}
+{"text": "4.2.10", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "4.2.10", "curated": true}
+{"text": "4.2.10", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "4.2.10", "curated": true}
+{"text": "4.2.10", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "4.2.10", "curated": true}
+{"text": "4.2.10", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "4.2.10", "curated": true}
+{"text": "4.2.10", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "4.2.10", "curated": true}
+{"text": "123", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "123", "curated": true}
+{"text": "123", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "123", "curated": true}
+{"text": "123", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "123", "curated": true}
+{"text": "123", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "123", "curated": true}
+{"text": "123", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "123", "curated": true}
+{"text": "123", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "123", "curated": true}
+{"text": "12.3", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "12.3", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": "12.3", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "12.3", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "12.3", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "12.3", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": "12.3.4.5", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "12.3.4.5", "curated": true}
+{"text": "12.3.4.5", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "12.3.4.5", "curated": true}
+{"text": "12.3.4.5", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "12.3.4.5", "curated": true}
+{"text": "12.3.4.5", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "12.3.4.5", "curated": true}
+{"text": "12.3.4.5", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "12.3.4.5", "curated": true}
+{"text": "12.3.4.5", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "12.3.4.5", "curated": true}
+{"text": "  a  b  ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a b", "curated": true}
+{"text": "  a  b  ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a b", "curated": true}
+{"text": "  a  b  ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a b", "curated": true}
+{"text": "  a  b  ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a  b", "curated": true}
+{"text": "  a  b  ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a  b", "curated": true}
+{"text": "  a  b  ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a  b", "curated": true}
+{"text": "a\r\nb", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a b", "curated": true}
+{"text": "a\r\nb", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a b", "curated": true}
+{"text": "a\r\nb", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a b", "curated": true}
+{"text": "a\r\nb", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a\nb", "curated": true}
+{"text": "a\r\nb", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a\nb", "curated": true}
+{"text": "a\r\nb", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a\nb", "curated": true}
+{"text": "a\u000bb\fc", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a\u000bb\fc", "curated": true}
+{"text": "a\u000bb\fc", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a\u000bb\fc", "curated": true}
+{"text": "a\u000bb\fc", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a\u000bb\fc", "curated": true}
+{"text": "a\u000bb\fc", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a\nb\nc", "curated": true}
+{"text": "a\u000bb\fc", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a\nb\nc", "curated": true}
+{"text": "a\u000bb\fc", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a\nb\nc", "curated": true}
+{"text": "ab c d", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a b c d", "curated": true}
+{"text": "ab c d", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a b c d", "curated": true}
+{"text": "ab c d", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a b c d", "curated": true}
+{"text": "ab c d", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a\nb\nc\nd", "curated": true}
+{"text": "ab c d", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a\nb\nc\nd", "curated": true}
+{"text": "ab c d", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a\nb\nc\nd", "curated": true}
+{"text": "Ａｐｐｌｅ 苹果", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "Apple苹果", "curated": true}
+{"text": "Ａｐｐｌｅ 苹果", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "Apple苹果", "curated": true}
+{"text": "Ａｐｐｌｅ 苹果", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "Apple苹果", "curated": true}
+{"text": "Ａｐｐｌｅ 苹果", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "Apple苹果", "curated": true}
+{"text": "Ａｐｐｌｅ 苹果", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "Apple苹果", "curated": true}
+{"text": "Ａｐｐｌｅ 苹果", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "Apple苹果", "curated": true}
+{"text": "　a　b", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a b", "curated": true}
+{"text": "　a　b", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a b", "curated": true}
+{"text": "　a　b", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a b", "curated": true}
+{"text": "　a　b", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a b", "curated": true}
+{"text": "　a　b", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a b", "curated": true}
+{"text": "　a　b", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a b", "curated": true}
+{"text": "—lead", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "-lead", "curated": true}
+{"text": "—lead", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "-lead", "curated": true}
+{"text": "—lead", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "-lead", "curated": true}
+{"text": "—lead", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "-lead", "curated": true}
+{"text": "—lead", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "-lead", "curated": true}
+{"text": "—lead", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "-lead", "curated": true}
+{"text": "x“y”z", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "xyz", "curated": true}
+{"text": "x“y”z", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "xyz", "curated": true}
+{"text": "x“y”z", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "x“y”z", "curated": true}
+{"text": "x“y”z", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "x“y”z", "curated": true}
+{"text": "x“y”z", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "xyz", "curated": true}
+{"text": "x“y”z", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "xyz", "curated": true}
+{"text": "x\"苹果\"y", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "x苹果y", "curated": true}
+{"text": "x\"苹果\"y", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "x苹果y", "curated": true}
+{"text": "x\"苹果\"y", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "x\"苹果\"y", "curated": true}
+{"text": "x\"苹果\"y", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "x\"苹果\"y", "curated": true}
+{"text": "x\"苹果\"y", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "x苹果y", "curated": true}
+{"text": "x\"苹果\"y", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "x苹果y", "curated": true}
+{"text": "苹果\"x\"", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "苹果x\"", "curated": true}
+{"text": "苹果\"x\"", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "苹果x\"", "curated": true}
+{"text": "苹果\"x\"", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "苹果\"x\"", "curated": true}
+{"text": "苹果\"x\"", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "苹果\"x\"", "curated": true}
+{"text": "苹果\"x\"", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "苹果x\"", "curated": true}
+{"text": "苹果\"x\"", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "苹果x\"", "curated": true}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": "", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": " ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": "a​b", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a​b", "curated": true}
+{"text": "a​b", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a​b", "curated": true}
+{"text": "a​b", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a​b", "curated": true}
+{"text": "a​b", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a​b", "curated": true}
+{"text": "a​b", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a​b", "curated": true}
+{"text": "a​b", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a​b", "curated": true}
+{"text": "ООО «Ромашка»", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО «Ромашка»", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО «Ромашка»", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО «Ромашка»", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО «Ромашка»", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО «Ромашка»", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО\t«Ромашка»", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО\t«Ромашка»", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО\t«Ромашка»", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "ООО «Ромашка»", "curated": true}
+{"text": "ООО\t«Ромашка»", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "ООО\t«Ромашка»", "curated": true}
+{"text": "ООО\t«Ромашка»", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "ООО\t«Ромашка»", "curated": true}
+{"text": "ООО\t«Ромашка»", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "ООО\t«Ромашка»", "curated": true}
+{"text": "<P>a</P>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a", "curated": true}
+{"text": "<P>a</P>", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a", "curated": true}
+{"text": "<P>a</P>", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a", "curated": true}
+{"text": "<P>a</P>", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a", "curated": true}
+{"text": "<P>a</P>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a", "curated": true}
+{"text": "<P>a</P>", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a", "curated": true}
+{"text": "<p />", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "<p />", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": "<p />", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "<p />", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "<p />", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "<p />", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": "  42  ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "  42  ", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "", "curated": true}
+{"text": "  42  ", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "", "curated": true}
+{"text": "  42  ", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "  42  ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "", "curated": true}
+{"text": "  42  ", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "", "curated": true}
+{"text": "a-b_c@d", "remove_inner_quotes": true, "multiline": false, "final_space_pass": true, "out": "a-b_c@d", "curated": true}
+{"text": "a-b_c@d", "remove_inner_quotes": true, "multiline": false, "final_space_pass": false, "out": "a-b_c@d", "curated": true}
+{"text": "a-b_c@d", "remove_inner_quotes": false, "multiline": false, "final_space_pass": true, "out": "a-b_c@d", "curated": true}
+{"text": "a-b_c@d", "remove_inner_quotes": false, "multiline": true, "final_space_pass": true, "out": "a-b_c@d", "curated": true}
+{"text": "a-b_c@d", "remove_inner_quotes": true, "multiline": true, "final_space_pass": true, "out": "a-b_c@d", "curated": true}
+{"text": "a-b_c@d", "remove_inner_quotes": true, "multiline": true, "final_space_pass": false, "out": "a-b_c@d", "curated": true}

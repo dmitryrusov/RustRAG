@@ -1,0 +1,8 @@
+{
+  "retrieval_weighted.jsonl": 120,
+  "retrieval_vector.jsonl": 80,
+  "retrieval_graph.jsonl": 80,
+  "retrieval_entities.jsonl": 80,
+  "retrieval_merge.jsonl": 80,
+  "retrieval_truncate.jsonl": 120
+}

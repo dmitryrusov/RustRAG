@@ -1,0 +1,340 @@
+//! Embedded React WebUI.
+//!
+//! The built `the WebUI` bundle is packed by
+//! `harness/gen_webui_bundle.py` into `data/webui.bundle.gz` and embedded in
+//! the binary, so the server still ships as one artifact. Assets are served
+//! from memory; `index.html`/`workspace.html` get the runtime config snippet
+//! that the upstream FastAPI server injects at request time.
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::sync::OnceLock;
+
+use axum::body::Body;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+
+const BUNDLE: &[u8] = include_bytes!("../../data/webui.bundle.gz");
+
+/// Runtime snippet injected into `index.html`/`workspace.html` at request time.
+///
+/// The React bundle is a prebuilt artifact, so this is a server-injected control
+/// instead of a frontend change: no rebuild of `data/webui.bundle.gz` is needed.
+/// It keeps the existing `window.__LIGHTRAG_CONFIG__` block, exposes the
+/// workspace persisted under `localStorage["rustrag.workspace"]` as
+/// `window.__RUSTRAG_WORKSPACE__`, patches `window.fetch` once so same-origin
+/// requests carry `RUSTRAG-WORKSPACE: <name>`, and adds a small floating
+/// workspace `<select>` on `DOMContentLoaded`. The compat middleware reads that
+/// header per request; the client only persists the choice and reloads. Every
+/// node is built with `textContent`/`createElement`, so a workspace name is
+/// never interpolated into HTML.
+const RUNTIME_CONFIG: &str = r#"<script>
+window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};
+(function () {
+  var STORAGE_KEY = "rustrag.workspace";
+  var selected = "";
+  try { selected = window.localStorage.getItem(STORAGE_KEY) || ""; } catch (error) { selected = ""; }
+  window.__RUSTRAG_WORKSPACE__ = selected;
+  if (selected && !window.__RUSTRAG_FETCH_PATCHED__) {
+    window.__RUSTRAG_FETCH_PATCHED__ = true;
+    var nativeFetch = window.fetch;
+    window.fetch = function (input, init) {
+      try {
+        var isRequest = typeof Request !== "undefined" && input instanceof Request;
+        var url = isRequest ? input.url : String(input);
+        var target = new URL(url, window.location.href);
+        if (target.origin !== window.location.origin) {
+          return nativeFetch.call(window, input, init);
+        }
+        var headers = new Headers(init && init.headers ? init.headers : (isRequest ? input.headers : undefined));
+        if (headers.has("RUSTRAG-WORKSPACE")) {
+          return nativeFetch.call(window, input, init);
+        }
+        headers.set("RUSTRAG-WORKSPACE", selected);
+        if (isRequest) {
+          return nativeFetch.call(window, new Request(input.clone(), { headers: headers }));
+        }
+        var options = {};
+        if (init) {
+          for (var key in init) {
+            if (Object.prototype.hasOwnProperty.call(init, key)) { options[key] = init[key]; }
+          }
+        }
+        options.headers = headers;
+        return nativeFetch.call(window, input, options);
+      } catch (error) {
+        return nativeFetch.call(window, input, init);
+      }
+    };
+  }
+  function buildSwitcher() {
+    if (typeof window.fetch !== "function" || typeof document.createElement !== "function") { return; }
+    window.fetch("/workspaces").then(function (response) {
+      if (!response.ok) { return null; }
+      return response.json();
+    }).then(function (workspaces) {
+      if (!Array.isArray(workspaces) || workspaces.length === 0) { return; }
+      var names = [];
+      for (var i = 0; i < workspaces.length; i++) {
+        var item = workspaces[i];
+        var name = item && typeof item.name === "string" ? item.name : "";
+        if (name) { names.push(name); }
+      }
+      names.sort(function (left, right) { return left < right ? -1 : (left > right ? 1 : 0); });
+      names = names.slice(0, 100);
+      if (names.length === 0) { return; }
+      var select = document.createElement("select");
+      select.setAttribute("aria-label", "Workspace");
+      select.style.position = "fixed";
+      select.style.top = "8px";
+      select.style.right = "8px";
+      select.style.zIndex = "2147483647";
+      select.style.fontSize = "12px";
+      select.style.padding = "2px 6px";
+      select.style.opacity = "0.9";
+      var defaultOption = document.createElement("option");
+      defaultOption.value = "";
+      defaultOption.textContent = "default";
+      select.appendChild(defaultOption);
+      for (var j = 0; j < names.length; j++) {
+        var option = document.createElement("option");
+        option.value = names[j];
+        option.textContent = names[j];
+        select.appendChild(option);
+      }
+      select.value = selected || "";
+      if (select.value !== (selected || "")) { select.value = ""; }
+      select.addEventListener("change", function () {
+        try {
+          if (select.value) { window.localStorage.setItem(STORAGE_KEY, select.value); }
+          else { window.localStorage.removeItem(STORAGE_KEY); }
+        } catch (error) { selected = select.value; }
+        window.location.reload();
+      });
+      document.body.appendChild(select);
+    }).catch(function () { return null; });
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", buildSwitcher);
+  } else {
+    buildSwitcher();
+  }
+})();
+</script>"#;
+
+struct Asset {
+    data: Vec<u8>,
+}
+
+struct Webui {
+    files: Vec<Asset>,
+    positions: HashMap<String, usize>,
+}
+
+static WEBUI: OnceLock<Webui> = OnceLock::new();
+
+fn webui() -> &'static Webui {
+    WEBUI.get_or_init(|| {
+        let mut files = Vec::new();
+        let mut positions = HashMap::new();
+        let decoded = read_bundle().unwrap_or_default();
+        let mut bytes = decoded.as_slice();
+        while let Some((path, data)) = take_entry(&mut bytes) {
+            positions.insert(path, files.len());
+            files.push(Asset { data });
+        }
+        Webui { files, positions }
+    })
+}
+
+fn read_bundle() -> Result<Vec<u8>, ()> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(BUNDLE)
+        .read_to_end(&mut out)
+        .map_err(|_| ())?;
+    if !out.starts_with(b"SDWEB1\n") {
+        return Err(());
+    }
+    Ok(out[11..].to_vec())
+}
+
+fn take_u32(bytes: &mut &[u8]) -> Option<usize> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let (head, tail) = bytes.split_at(4);
+    *bytes = tail;
+    Some(u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize)
+}
+
+fn take_entry(bytes: &mut &[u8]) -> Option<(String, Vec<u8>)> {
+    let path_len = take_u32(bytes)?;
+    if bytes.len() < path_len {
+        return None;
+    }
+    let (path, tail) = bytes.split_at(path_len);
+    *bytes = tail;
+    let path = String::from_utf8(path.to_vec()).ok()?;
+    let data_len = take_u32(bytes)?;
+    if bytes.len() < data_len {
+        return None;
+    }
+    let (data, tail) = bytes.split_at(data_len);
+    *bytes = tail;
+    Some((path, data.to_vec()))
+}
+
+/// Build the WebUI routes. They are merged into the main router.
+pub(super) fn router() -> axum::Router<super::AppState> {
+    use axum::routing::get;
+    axum::Router::new()
+        .route("/", get(root))
+        .route("/workspace", get(workspace))
+        .route("/workspace/", get(workspace))
+        .route("/webui", get(legacy))
+        .route("/webui/", get(legacy))
+        .route("/webui/{*path}", get(webui_asset))
+        .route("/assets/{*path}", get(asset))
+        .route("/favicon.png", get(favicon))
+        .route("/simple", get(simple))
+}
+
+async fn root() -> Response {
+    page("workspace.html")
+}
+
+async fn workspace() -> Response {
+    page("workspace.html")
+}
+
+async fn legacy() -> Response {
+    page("index.html")
+}
+
+async fn webui_asset(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+    serve(&path)
+}
+
+async fn asset(axum::extract::Path(path): axum::extract::Path<String>) -> Response {
+    serve(&format!("assets/{path}"))
+}
+
+async fn favicon() -> Response {
+    serve("favicon.png")
+}
+
+async fn simple() -> Response {
+    super::ui().await.into_response()
+}
+
+fn page(name: &str) -> Response {
+    let Some(asset) = lookup(name) else {
+        return (StatusCode::NOT_FOUND, "WebUI bundle is missing").into_response();
+    };
+    let mut html = String::from_utf8_lossy(&asset.data)
+        .replace("<!-- __LIGHTRAG_RUNTIME_CONFIG__ -->", RUNTIME_CONFIG);
+    if let Some(start) = html.find("<title>") {
+        if let Some(relative_end) = html[start..].find("</title>") {
+            let end = start + relative_end + "</title>".len();
+            html.replace_range(start..end, "<title>RustRAG</title>");
+        }
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
+        ],
+        html,
+    )
+        .into_response()
+}
+
+fn serve(path: &str) -> Response {
+    let Some(asset) = lookup(path) else {
+        return (StatusCode::NOT_FOUND, "not found").into_response();
+    };
+    let cache = if path.starts_with("assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=3600"
+    };
+    (
+        [
+            (header::CONTENT_TYPE, mime(path)),
+            (header::CACHE_CONTROL, cache),
+        ],
+        Body::from(asset.data.clone()),
+    )
+        .into_response()
+}
+
+fn lookup(path: &str) -> Option<&'static Asset> {
+    let path = path.trim_start_matches('/');
+    webui()
+        .positions
+        .get(path)
+        .map(|&index| &webui().files[index])
+}
+
+fn mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundle_contains_entry_pages() {
+        let webui = webui();
+        assert!(webui.positions.contains_key("index.html"));
+        assert!(webui.positions.contains_key("workspace.html"));
+        assert!(webui
+            .positions
+            .keys()
+            .any(|path| path.starts_with("assets/")));
+    }
+
+    #[test]
+    fn mime_types_are_known() {
+        assert_eq!(mime("assets/x.js"), "text/javascript; charset=utf-8");
+        assert_eq!(mime("assets/x.woff2"), "font/woff2");
+    }
+
+    #[tokio::test]
+    async fn page_injects_runtime_config_and_workspace_switcher() {
+        let response = page("workspace.html");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        for needle in [
+            "__LIGHTRAG_CONFIG__",
+            "rustrag.workspace",
+            "RUSTRAG-WORKSPACE",
+            "/workspaces",
+            "textContent",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        assert!(html.contains("<title>RustRAG</title>"));
+        assert!(RUNTIME_CONFIG.contains(
+            r#"window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};"#
+        ));
+    }
+}

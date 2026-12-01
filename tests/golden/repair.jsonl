@@ -1,0 +1,190 @@
+{"text": "", "out": {}}
+{"text": "   ", "out": {}}
+{"text": "no json here", "out": {}}
+{"text": "{\"a\": 1}", "out": {"a": 1}}
+{"text": "```json\n{\"a\": 1}\n```", "out": {"a": 1}}
+{"text": "~~~json {\"a\": 1} ~~~", "out": {"a": 1}}
+{"text": "Here is the result: {\"a\": 1}", "out": {"a": 1}}
+{"text": "Here's the note: {\"a\": 1}", "out": {"a": 1}}
+{"text": "Result #1: {\"a\": 1}", "out": {"a": 1}}
+{"text": "Source: http://x//y#z {\"a\": 1}", "out": {"a": 1}}
+{"text": "{\"a\": 1} trailing {brace}", "out": {"a": 1}}
+{"text": "{\"a\":1,} [1]", "out": {"a": 1}}
+{"text": "[{\"a\": 1}]", "out": {}}
+{"text": "Here is the result: [{\"a\":1}]", "out": {}}
+{"text": "['note', {\"a\":1}]", "out": {}}
+{"text": "[}{\"a\":1}]", "out": {}}
+{"text": "\"oops [}{\"a\":1}]", "out": {}}
+{"text": "{note} [{\"a\":1}]", "out": {}}
+{"text": "analysis: [draft] {\"a\":1}", "out": {}}
+{"text": "{a:1}", "out": {"a": 1}}
+{"text": "{'a':1}", "out": {"a": 1}}
+{"text": "{'a':'b',}", "out": {"a": "b"}}
+{"text": "{\"a\":1,}", "out": {"a": 1}}
+{"text": "{\"a\":1", "out": {"a": 1}}
+{"text": "{\"a\":1,", "out": {"a": 1}}
+{"text": "{\"a\":1,{\"b\":2}", "out": {"a": 1, "b": 2}}
+{"text": "{\"a\": \"unterminated", "out": {"a": "unterminated"}}
+{"text": "{\"entities\": [{\"name\": \"A\", \"type\": \"Person\"}],}", "out": {"entities": [{"name": "A", "type": "Person"}]}}
+{"text": "{entities: [{name: 'A', type: 'Person'}]}", "out": {"entities": [{"name": "A", "type": "Person"}]}}
+{"text": "{\"a\": [1, 2, 3],}", "out": {"a": [1, 2, 3]}}
+{"text": "{\"a\": {\"b\": 1,}}", "out": {"a": {"b": 1}}}
+{"text": "{\"a\": 1 \"b\": 2}", "out": {"a": 1, "b": 2}}
+{"text": "{\"a\": None, \"b\": True}", "out": {"a": null, "b": true}}
+{"text": "{\"a\": '} ' , \"b\": 1}", "out": {"a": "} ", "b": 1}}
+{"text": "{O'Reilly: 1}", "out": {"O'Reilly": 1}}
+{"text": "{\"中文\": \"值\",}", "out": {"中文": "值"}}
+{"text": "{\"a\": 1} ```", "out": {"a": 1}}
+{"text": "```json{\"a\": 1}```", "out": {"a": 1}}
+{"text": "```json\n{\"a\": 1}\n``` trailing", "out": {"a": 1}}
+{"text": "text {not json} {\"a\": 1}", "out": {}}
+{"text": "\t[1]json[ ", "out": {}}
+{"text": "```{\"a\": 1}[{\"a\": 1}]|[{\"a\": 1}]", "out": {"a": 1}}
+{"text": "b:'{brace}null", "out": {}}
+{"text": "\t````", "out": {}}
+{"text": "```json\n|]}{```json\nO'Reilly|", "out": {}}
+{"text": "\t[1]||", "out": {}}
+{"text": "b", "out": {}}
+{"text": "\"[{\"a\": 1}][Here is the result: {\"a\": 1,}", "out": {}}
+{"text": "Nonejson[b", "out": {}}
+{"text": "1\tNone{brace}[{\"a\": 1}]'v',", "out": {}}
+{"text": "O'Reilly", "out": {}}
+{"text": ",]'v'```[1]\t", "out": {}}
+{"text": "'[true", "out": {}}
+{"text": "[1][1]{\"a\": 1,}'v'```", "out": {}}
+{"text": "{\"a\": 1,}\tValue:|{|```", "out": {"a": 1}}
+{"text": "```true```{\"a\": 1}[{\"a\": 1}]~~~", "out": {"a": 1}}
+{"text": "\"]", "out": {}}
+{"text": "\tbO'Reilly{\"a\": 1,}true", "out": {"a": 1}}
+{"text": "b:", "out": {}}
+{"text": "1]}\"q { \"|{", "out": {}}
+{"text": "|```None]}````", "out": {}}
+{"text": "````'\t{None{\"a\": 1,}", "out": {"None{\"a": 1}}
+{"text": "\"}{\"entities\":[```json\n[{\"a\": 1}]{", "out": {}}
+{"text": "true```Value:{\"a\": 1}true```", "out": {"a": 1}}
+{"text": "]}\"q { \"```json\n\"json1", "out": {}}
+{"text": "'json]}", "out": {}}
+{"text": "'O'Reillytrailing \t````", "out": {}}
+{"text": "```json\nnull", "out": {}}
+{"text": ":'~~~```json\n```json\n", "out": {}}
+{"text": "\"q { \"[1][1]", "out": {}}
+{"text": ":", "out": {}}
+{"text": "[1]Value:true,Here is the result: {\"a\": 1}", "out": {}}
+{"text": ", O'ReillyHere is the result: ", "out": {}}
+{"text": "````Value::", "out": {}}
+{"text": "[", "out": {}}
+{"text": "\njson:", "out": {}}
+{"text": "bNone|trailing ", "out": {}}
+{"text": "]", "out": {}}
+{"text": ":Here is the result: ", "out": {}}
+{"text": "~~~None[1]", "out": {}}
+{"text": ",\n", "out": {}}
+{"text": "```trailing ", "out": {}}
+{"text": "::}a", "out": {}}
+{"text": "\"q { \",[{\"a\": 1}]true ", "out": {}}
+{"text": "|```]}", "out": {}}
+{"text": "\tjson[1]", "out": {}}
+{"text": "b']}```json", "out": {}}
+{"text": "{brace}trailing a{\"a\": 1}true", "out": {}}
+{"text": "\n\njsonValue:\"q { \"", "out": {}}
+{"text": "json'v''v'{\"entities\":['", "out": {"entities": []}}
+{"text": "````,1", "out": {}}
+{"text": "jsonHere is the result: ", "out": {}}
+{"text": "Value:]true}Here is the result: ", "out": {}}
+{"text": "Here is the result: Value:\naa", "out": {}}
+{"text": "\"q { \"\":11", "out": {}}
+{"text": "b,null]", "out": {}}
+{"text": ":O'Reillytrue```]", "out": {}}
+{"text": "'v'a}{\t\n|", "out": {}}
+{"text": "{brace}None", "out": {}}
+{"text": "json", "out": {}}
+{"text": "````true", "out": {}}
+{"text": ":Value:{]}'v'[1]```", "out": {}}
+{"text": ": ,", "out": {}}
+{"text": "Here is the result: ```` ", "out": {}}
+{"text": "a[Value:,[{\"a\": 1,}", "out": {}}
+{"text": "\"None{\"a\": 1}|'v']}\t", "out": {}}
+{"text": "~~~a|a", "out": {}}
+{"text": "\"q { \"[\"q { \":```{\"a\": 1,},", "out": {}}
+{"text": "null", "out": {}}
+{"text": "true", "out": {}}
+{"text": "\"~~~'[1]", "out": {}}
+{"text": "None]}:```true", "out": {}}
+{"text": "{\"a\": 1,}```json\n]{'", "out": {"a": 1}}
+{"text": "true", "out": {}}
+{"text": "{\"a\": 1}'v'{\"a\": 1,}", "out": {"a": 1}}
+{"text": "null|'null", "out": {}}
+{"text": "```]}trueHere is the result: {\"entities\":[\n", "out": {"entities": []}}
+{"text": ":", "out": {}}
+{"text": "[1]```\"O'Reilly```\t~~~", "out": {}}
+{"text": ": [1]", "out": {}}
+{"text": "\nValue:[1]", "out": {}}
+{"text": "None", "out": {}}
+{"text": "Here is the result: 1]O'Reilly'v'", "out": {}}
+{"text": ":\"q { \"\"q { \"", "out": {}}
+{"text": "{\"a\": 1}\nO'Reilly\n", "out": {"a": 1}}
+{"text": "{\"a\": 1,}\ntrailing {\"a\": 1}Here is the result: \"q { \"", "out": {"a": 1}}
+{"text": "```true,```{\"a\": 1}```````json\n", "out": {"a": 1}}
+{"text": "]{\"entities\":[", "out": {"entities": []}}
+{"text": "'v'None'|\"[", "out": {}}
+{"text": "{{\"a\": 1,}\tHere is the result: |", "out": {"a": 1}}
+{"text": "~~~bNone\n[{\"a\": 1}]", "out": {}}
+{"text": "{\"a\": 1,}{[{\"a\": 1}]|", "out": {"a": 1}}
+{"text": "jsontrailing {\"a\": 1,}O'ReillyValue:```json\n", "out": {"a": 1}}
+{"text": "``````:Here is the result: 'v',[1]", "out": {}}
+{"text": "{brace}1Noneb|trailing {", "out": {}}
+{"text": "true\"q { \"None{\"a\": 1,}{brace} ", "out": {"a": 1}}
+{"text": "}{brace}", "out": {}}
+{"text": "{\"entities\":[", "out": {"entities": []}}
+{"text": "|}", "out": {}}
+{"text": "~~~null'v'a\n", "out": {}}
+{"text": "~~~{\"entities\":[:{\"a\": 1}```{\"entities\":[", "out": {"entities": [{"a": 1}, {"entities": []}]}}
+{"text": "[{\"a\": 1}]{\"entities\":[", "out": {}}
+{"text": "Nonejson```]}a", "out": {}}
+{"text": "Value:\"q { \"} ", "out": {}}
+{"text": "Here is the result: ```json\n\"q { \"[1],", "out": {}}
+{"text": "```{brace}json", "out": {}}
+{"text": "Value:true\"q { \"~~~O'Reilly:", "out": {}}
+{"text": "``` true{\"entities\":[{\"entities\":[", "out": {"entities": [{"entities": []}]}}
+{"text": "O'Reilly ]}O'Reilly 'v'", "out": {}}
+{"text": "\"q { \"", "out": {}}
+{"text": " \"q { \",{\"a\": 1}trailing trailing ", "out": {"a": 1}}
+{"text": "json1", "out": {}}
+{"text": "~~~```json\n[\t'v'Here is the result: ```json\n", "out": {}}
+{"text": "]}, ]", "out": {}}
+{"text": "Here is the result: nullHere is the result: O'Reilly", "out": {}}
+{"text": "````~~~", "out": {}}
+{"text": "true```\n]}\"q { \"[1]", "out": {}}
+{"text": "Here is the result: \"{\"entities\":['v'```json\n````Value:", "out": {}}
+{"text": "b```]}", "out": {}}
+{"text": "{\"entities\":[\t:{\"entities\":[[1]\n", "out": {"entities": [{"entities": [[1]]}]}}
+{"text": "\n:\tNone,", "out": {}}
+{"text": "```json\n[1]{\"a\": 1,}b", "out": {}}
+{"text": "true", "out": {}}
+{"text": "],null]", "out": {}}
+{"text": "``````json\n{", "out": {}}
+{"text": "\t{\"a\": 1}```", "out": {"a": 1}}
+{"text": "{Value:1:```json\n\t\n", "out": {"Value": 1}}
+{"text": "{\"a\": 1,}'Here is the result: ```json\n{\"a\": 1,}1", "out": {"a": 1}}
+{"text": "{\"a\": 1}null```json\n~~~~~~\"q { \"[1]", "out": {"a": 1}}
+{"text": "Value:btrailing :}{\"entities\":[", "out": {"entities": []}}
+{"text": "~~~true", "out": {}}
+{"text": "1{]}\"", "out": {}}
+{"text": "json{\"a\": 1}", "out": {"a": 1}}
+{"text": "json|", "out": {}}
+{"text": "Here is the result:  [1]{brace}'v'~~~~~~", "out": {}}
+{"text": "None", "out": {}}
+{"text": "\t,", "out": {}}
+{"text": "\ta", "out": {}}
+{"text": "{,O'Reilly|Value:O'Reilly1", "out": {"O'Reilly|Value": "O'Reilly1"}}
+{"text": "1json]```", "out": {}}
+{"text": "trailing '[1]", "out": {}}
+{"text": "b", "out": {}}
+{"text": "{brace}{'Value:````", "out": {}}
+{"text": "O'Reilly  \nValue:", "out": {}}
+{"text": "[{brace}", "out": {}}
+{"text": "[1]```````[", "out": {}}
+{"text": "[", "out": {}}
+{"text": "json{{\"a\": 1,}[1]\n[1] ", "out": {}}
+{"text": "}", "out": {}}
+{"text": "]}'v'[````", "out": {}}

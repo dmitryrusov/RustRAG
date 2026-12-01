@@ -1,0 +1,415 @@
+//! Optional bearer-token authentication for the HTTP server.
+//!
+//! A token is enabled by `RUSTRAG_API_TOKEN` or `RUSTRAG_API_TOKEN_FILE` (the first
+//! non-empty line). With no token the server keeps the old behaviour: every
+//! endpoint is open and `/auth-status` reports `auth_mode: "disabled"` with the
+//! upstream guest token, so the bundled WebUI works without a login.
+//!
+//! With a token configured, all data endpoints require
+//! `Authorization: Bearer <token>`, `X-API-Key: <token>` or the `rustrag_token`
+//! cookie. `POST /login` exchanges the token for an HS256 JWT (the WebUI's
+//! expected three-part token) and sets the cookie, so a browser session works
+//! without a frontend rebuild. Liveness and the static UI stay public:
+//! `/health`, `/auth-status`, `/login`, `/`, `/workspace`, `/webui`, `/assets`,
+//! `/favicon.png` and `/simple`. Everything else, including `/workspaces` and
+//! the compat endpoints, is protected.
+//!
+//! The token is never logged and never appears in a response: the login answer
+//! contains a derived JWT, not the secret. JWT validation is a signed
+//! HMAC-SHA256 check with an expiry, and every comparison is constant time.
+
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use hmac::{Hmac, Mac};
+use serde_json::{json, Value};
+use sha2::Sha256;
+
+use super::AppState;
+use crate::error::Error;
+
+/// Environment variable holding the server token.
+pub(crate) const TOKEN_ENV: &str = "RUSTRAG_API_TOKEN";
+/// Environment variable naming a file whose first line is the server token.
+pub(crate) const TOKEN_FILE_ENV: &str = "RUSTRAG_API_TOKEN_FILE";
+/// Cookie used to carry the JWT for the browser WebUI.
+const COOKIE: &str = "rustrag_token";
+/// Lifetime of one issued JWT.
+const TOKEN_TTL_SECONDS: u64 = 8 * 60 * 60;
+/// Minimum accepted token length; shorter values are refused at startup.
+const MIN_TOKEN_LENGTH: usize = 16;
+
+/// A configured server token with its JWT helpers.
+#[derive(Clone)]
+pub(crate) struct AuthConfig {
+    token: Arc<str>,
+}
+
+impl std::fmt::Debug for AuthConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthConfig")
+            .field("token", &"***")
+            .finish()
+    }
+}
+
+impl AuthConfig {
+    /// Build a configuration, refusing a token that is too short.
+    pub(crate) fn new(token: &str) -> Result<Self, Error> {
+        let token = token.trim();
+        if token.len() < MIN_TOKEN_LENGTH {
+            return Err(Error::Message(format!(
+                "{TOKEN_ENV} must be at least {MIN_TOKEN_LENGTH} characters"
+            )));
+        }
+        Ok(Self {
+            token: Arc::from(token),
+        })
+    }
+
+    /// Whether `candidate` is exactly the configured token.
+    fn matches(&self, candidate: &str) -> bool {
+        constant_time_eq(candidate.as_bytes(), self.token.as_bytes())
+    }
+
+    /// Issue a signed JWT valid from `now` for [`TOKEN_TTL_SECONDS`].
+    fn issue(&self, now: u64) -> String {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            format!(
+                r#"{{"sub":"api","role":"admin","iat":{now},"exp":{}}}"#,
+                now.saturating_add(TOKEN_TTL_SECONDS)
+            )
+            .as_bytes(),
+        );
+        let signing_input = format!("{header}.{payload}");
+        let signature = self.sign(signing_input.as_bytes());
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+
+    /// HMAC-SHA256 over `data` with the token as the key.
+    fn sign(&self, data: &[u8]) -> Vec<u8> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(self.token.as_bytes())
+            .expect("HMAC accepts keys of any length");
+        mac.update(data);
+        mac.finalize().into_bytes().to_vec()
+    }
+
+    /// Accept the raw token or a valid, unexpired JWT signed with it.
+    fn accepts(&self, candidate: &str, now: u64) -> bool {
+        if self.matches(candidate) {
+            return true;
+        }
+        self.verify_jwt(candidate, now)
+    }
+
+    /// Verify the signature and expiry of a JWT.
+    fn verify_jwt(&self, token: &str, now: u64) -> bool {
+        let mut parts = token.split('.');
+        let (Some(header), Some(payload), Some(signature), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        let signing_input = format!("{header}.{payload}");
+        let Ok(signature) = URL_SAFE_NO_PAD.decode(signature) else {
+            return false;
+        };
+        if !constant_time_eq(&signature, &self.sign(signing_input.as_bytes())) {
+            return false;
+        }
+        let Ok(decoded) = URL_SAFE_NO_PAD.decode(payload) else {
+            return false;
+        };
+        let Ok(claims) = serde_json::from_slice::<Value>(&decoded) else {
+            return false;
+        };
+        let Some(expiry) = claims.get("exp").and_then(Value::as_u64) else {
+            return false;
+        };
+        expiry > now
+    }
+}
+
+/// Read the token from `RUSTRAG_API_TOKEN` or `RUSTRAG_API_TOKEN_FILE`.
+///
+/// An empty or whitespace-only variable disables authentication, which keeps
+/// the previous behaviour for existing deployments.
+pub(crate) fn token_from_env() -> Result<Option<String>, Error> {
+    if let Ok(token) = std::env::var(TOKEN_ENV) {
+        let token = token.trim();
+        if token.is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(token.to_string()));
+    }
+    let Ok(path) = std::env::var(TOKEN_FILE_ENV) else {
+        return Ok(None);
+    };
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| Error::Message(format!("cannot read {TOKEN_FILE_ENV} {path}: {error}")))?;
+    match text.lines().map(str::trim).find(|line| !line.is_empty()) {
+        Some(token) => Ok(Some(token.to_string())),
+        None => Err(Error::Message(format!(
+            "{TOKEN_FILE_ENV} {path} has no non-empty line"
+        ))),
+    }
+}
+
+/// Middleware enforcing the configured token.
+pub(super) async fn require_token(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(auth) = state.auth.as_deref() else {
+        return next.run(request).await;
+    };
+    if is_public(request.uri().path()) {
+        return next.run(request).await;
+    }
+    let now = unix_now();
+    if candidates(request.headers())
+        .into_iter()
+        .any(|candidate| auth.accepts(&candidate, now))
+    {
+        return next.run(request).await;
+    }
+    unauthorized()
+}
+
+/// Paths that stay reachable without a token.
+fn is_public(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/health"
+            | "/auth-status"
+            | "/login"
+            | "/simple"
+            | "/workspace"
+            | "/workspace/"
+            | "/webui"
+            | "/webui/"
+            | "/favicon.png"
+    ) || path.starts_with("/assets/")
+        || path.starts_with("/webui/")
+}
+
+/// Every credential a request may carry, in priority order.
+fn candidates(headers: &HeaderMap) -> Vec<String> {
+    let mut values = Vec::new();
+    if let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    {
+        let value = value.trim();
+        if let Some(token) = value
+            .strip_prefix("Bearer ")
+            .or_else(|| value.strip_prefix("bearer "))
+        {
+            values.push(token.trim().to_string());
+        } else {
+            values.push(value.to_string());
+        }
+    }
+    if let Some(value) = headers
+        .get("x-api-key")
+        .and_then(|value| value.to_str().ok())
+    {
+        values.push(value.trim().to_string());
+    }
+    if let Some(value) = headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+    {
+        for part in value.split(';') {
+            if let Some(token) = part.trim().strip_prefix(&format!("{COOKIE}=")) {
+                values.push(token.trim().to_string());
+            }
+        }
+    }
+    values.retain(|value| !value.is_empty());
+    values
+}
+
+fn unauthorized() -> Response {
+    let mut response = (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"detail": "Not authenticated", "status": "error"})),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        header::HeaderValue::from_static("Bearer"),
+    );
+    response
+}
+
+/// Current Unix time in seconds.
+pub(super) fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+/// Constant-time equality for two byte strings.
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+
+/// `/auth-status` answer for the configured mode.
+pub(super) fn status_body(state: &AppState) -> Value {
+    let enabled = state.auth.is_some();
+    json!({
+        "auth_configured": enabled,
+        "api_key_configured": enabled,
+        "access_token": if enabled { Value::Null } else { json!(super::compat::guest_token()) },
+        "token_type": "bearer",
+        "auth_mode": if enabled { "enabled" } else { "disabled" },
+        "core_version": crate::version(),
+        "api_version": crate::version(),
+        "webui_title": "RustRAG",
+        "webui_description": "RustRAG core in Safe Rust"
+    })
+}
+
+/// Issue a JWT for a valid password/API key, or return the guest token when
+/// authentication is disabled.
+pub(super) fn login_response(state: &AppState, password: &str) -> Response {
+    let Some(auth) = state.auth.as_deref() else {
+        return Json(json!({
+            "access_token": super::compat::guest_token(),
+            "token_type": "bearer",
+            "auth_mode": "disabled",
+            "message": "authentication is disabled",
+            "core_version": crate::version(),
+            "api_version": crate::version(),
+            "webui_title": "RustRAG"
+        }))
+        .into_response();
+    };
+    if !auth.matches(password) {
+        return unauthorized();
+    }
+    let token = auth.issue(unix_now());
+    let cookie =
+        format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={TOKEN_TTL_SECONDS}");
+    let mut response = Json(json!({
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": TOKEN_TTL_SECONDS,
+        "auth_mode": "enabled",
+        "username": "api",
+        "role": "admin",
+        "core_version": crate::version(),
+        "api_version": crate::version(),
+        "webui_title": "RustRAG"
+    }))
+    .into_response();
+    if let Ok(value) = header::HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> AuthConfig {
+        AuthConfig::new("0123456789abcdef").unwrap()
+    }
+
+    #[test]
+    fn short_tokens_are_refused() {
+        assert!(AuthConfig::new("short").is_err());
+        assert!(AuthConfig::new("                ").is_err());
+    }
+
+    #[test]
+    fn constant_time_equality_is_length_aware() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"ab"));
+    }
+
+    #[test]
+    fn raw_token_and_issued_jwt_are_accepted() {
+        let auth = config();
+        assert!(auth.accepts("0123456789abcdef", 100));
+        assert!(!auth.accepts("0123456789abcdee", 100));
+        let jwt = auth.issue(100);
+        assert_eq!(jwt.split('.').count(), 3);
+        assert!(auth.accepts(&jwt, 100));
+        assert!(auth.accepts(&jwt, 100 + TOKEN_TTL_SECONDS - 1));
+        assert!(!auth.accepts(&jwt, 100 + TOKEN_TTL_SECONDS));
+    }
+
+    #[test]
+    fn tampered_jwt_is_rejected() {
+        let auth = config();
+        let jwt = auth.issue(100);
+        let mut parts: Vec<&str> = jwt.split('.').collect();
+        let forged = URL_SAFE_NO_PAD.encode(br#"{"sub":"api","role":"admin","exp":9999999999}"#);
+        parts[1] = &forged;
+        assert!(!auth.accepts(&parts.join("."), 100));
+        let mut other = config();
+        other.token = Arc::from("fedcba9876543210");
+        assert!(!other.accepts(&jwt, 100));
+    }
+
+    #[test]
+    fn every_candidate_header_is_read() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::AUTHORIZATION, "Bearer abc".parse().unwrap());
+        headers.insert("x-api-key", "def".parse().unwrap());
+        headers.insert(
+            header::COOKIE,
+            format!("a=b; {COOKIE}=ghi; c=d").parse().unwrap(),
+        );
+        assert_eq!(candidates(&headers), vec!["abc", "def", "ghi"]);
+    }
+
+    #[test]
+    fn public_paths_are_minimal() {
+        for path in [
+            "/",
+            "/health",
+            "/auth-status",
+            "/login",
+            "/webui/",
+            "/assets/a.js",
+        ] {
+            assert!(is_public(path), "{path}");
+        }
+        for path in [
+            "/workspaces",
+            "/documents/text",
+            "/query",
+            "/api/chat",
+            "/workspaces/x",
+        ] {
+            assert!(!is_public(path), "{path}");
+        }
+    }
+}

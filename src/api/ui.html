@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustRAG</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.4rem; margin-bottom: .2rem; }
+  .muted { opacity: .65; margin-top: 0; }
+  fieldset { border: 1px solid #8884; border-radius: 8px; margin: 1rem 0; padding: .8rem; }
+  label { display: block; margin: .4rem 0 .2rem; font-weight: 600; }
+  input, textarea, select, button { font: inherit; padding: .45rem .55rem; border-radius: 6px; border: 1px solid #8888; }
+  input, textarea, select { width: 100%; box-sizing: border-box; }
+  textarea { min-height: 6rem; resize: vertical; }
+  button { cursor: pointer; background: #2563eb; color: white; border-color: #2563eb; }
+  button.secondary { background: transparent; color: inherit; }
+  .row { display: flex; gap: .5rem; align-items: end; }
+  .row > * { flex: 1; }
+  pre { background: #8881; padding: .8rem; border-radius: 8px; overflow: auto; max-height: 22rem; }
+</style>
+</head>
+<body>
+<h1>RustRAG</h1>
+<p class="muted">Минимальный локальный UI. Полный React WebUI RustRAG не входит в этот бинарник.</p>
+
+<fieldset>
+  <legend>Workspace</legend>
+  <div class="row">
+    <div>
+      <label for="ws">Выбрать</label>
+      <select id="ws"></select>
+    </div>
+    <div>
+      <label for="newWs">Новый (a-z, 0-9, _, -)</label>
+      <input id="newWs" placeholder="legal">
+    </div>
+    <button type="button" onclick="createWs()">Создать</button>
+    <button type="button" class="secondary" onclick="load()">Обновить</button>
+  </div>
+</fieldset>
+
+<fieldset>
+  <legend>Индексация</legend>
+  <label for="source">Источник</label>
+  <input id="source" value="docs/document.txt">
+  <label for="text">Текст</label>
+  <textarea id="text" placeholder="Вставьте текст документа…"></textarea>
+  <div class="row">
+    <div>
+      <label for="edition">Редакция (valid_from)</label>
+      <input id="edition" type="date">
+    </div>
+    <div>
+      <label for="work">Work</label>
+      <input id="work" placeholder="gk_rf_395">
+    </div>
+    <button type="button" onclick="indexDoc()">Индексировать</button>
+  </div>
+</fieldset>
+
+<fieldset>
+  <legend>Запрос</legend>
+  <div class="row">
+    <div>
+      <label for="query">Запрос</label>
+      <input id="query" placeholder="должник подлежит ответственности">
+    </div>
+    <div>
+      <label for="asOf">На дату</label>
+      <input id="asOf" type="date">
+    </div>
+    <button type="button" onclick="runQuery()">Найти</button>
+  </div>
+</fieldset>
+
+<pre id="out">Готово.</pre>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const text = await response.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = text; }
+  if (!response.ok) throw new Error(JSON.stringify(data));
+  return data;
+}
+
+async function load() {
+  try {
+    const list = await api('/workspaces');
+    $('ws').innerHTML = list.map((w) =>
+      `<option value="${w.name}">${w.name} — ${w.info.chunks} чанков</option>`).join('');
+  } catch (error) { $('out').textContent = String(error); }
+}
+
+async function createWs() {
+  const name = $('newWs').value.trim();
+  if (!name) return;
+  try {
+    await api('/workspaces/' + encodeURIComponent(name), { method: 'POST' });
+    $('newWs').value = '';
+    await load();
+    $('ws').value = name;
+    $('out').textContent = 'Workspace создан: ' + name;
+  } catch (error) { $('out').textContent = String(error); }
+}
+
+async function indexDoc() {
+  const name = $('ws').value;
+  const metadata = {};
+  if ($('edition').value) metadata.edition = $('edition').value;
+  if ($('work').value) metadata.work = $('work').value;
+  try {
+    const data = await api(`/workspaces/${encodeURIComponent(name)}/index`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ source: $('source').value, text: $('text').value, metadata })
+    });
+    $('out').textContent = JSON.stringify(data, null, 2);
+    await load();
+  } catch (error) { $('out').textContent = String(error); }
+}
+
+async function runQuery() {
+  const name = $('ws').value;
+  const body = { query: $('query').value, all_dates: !$('asOf').value };
+  if ($('asOf').value) body.as_of = $('asOf').value;
+  try {
+    const data = await api(`/workspaces/${encodeURIComponent(name)}/query`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    $('out').textContent = JSON.stringify(data, null, 2);
+  } catch (error) { $('out').textContent = String(error); }
+}
+
+load();
+</script>
+</body>
+</html>

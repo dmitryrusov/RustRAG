@@ -1,0 +1,113 @@
+# Seed dictionary for demos and tests.
+#
+# Format: form<TAB>lemma<TAB>POS (OpenCorpora tags).
+# This is a hand-curated sample, not a full dictionary. For production quality
+# build from an OpenCorpora dump:
+#
+#   rustrag dict build --opencorpora annot.opcorpora.xml --out ru.lrdict
+#
+# The sample covers the inflection classes the tests exercise: masculine and
+# feminine nouns, adjectives, verbs, homonyms, a suppletive plural and an
+# indeclinable borrowing.
+
+москва	москва	NOUN
+москвы	москва	NOUN
+москве	москва	NOUN
+москву	москва	NOUN
+москвой	москва	NOUN
+документ	документ	NOUN
+документа	документ	NOUN
+документу	документ	NOUN
+документом	документ	NOUN
+документе	документ	NOUN
+документы	документ	NOUN
+документов	документ	NOUN
+документам	документ	NOUN
+документами	документ	NOUN
+документах	документ	NOUN
+система	система	NOUN
+системы	система	NOUN
+системе	система	NOUN
+систему	система	NOUN
+системой	система	NOUN
+систем	система	NOUN
+системам	система	NOUN
+системами	система	NOUN
+системах	система	NOUN
+запрос	запрос	NOUN
+запроса	запрос	NOUN
+запросы	запрос	NOUN
+запросов	запрос	NOUN
+поиск	поиск	NOUN
+поиска	поиск	NOUN
+граф	граф	NOUN
+графа	граф	NOUN
+графы	граф	NOUN
+текст	текст	NOUN
+текста	текст	NOUN
+тексты	текст	NOUN
+язык	язык	NOUN
+языка	язык	NOUN
+языки	язык	NOUN
+компания	компания	NOUN
+компании	компания	NOUN
+компанию	компания	NOUN
+договор	договор	NOUN
+договора	договор	NOUN
+договоры	договор	NOUN
+отчёт	отчёт	NOUN
+отчёта	отчёт	NOUN
+отчёты	отчёт	NOUN
+пользователь	пользователь	NOUN
+пользователя	пользователь	NOUN
+пользователи	пользователь	NOUN
+вопрос	вопрос	NOUN
+вопроса	вопрос	NOUN
+вопросы	вопрос	NOUN
+ответ	ответ	NOUN
+ответа	ответ	NOUN
+ответы	ответ	NOUN
+файл	файл	NOUN
+файла	файл	NOUN
+файлы	файл	NOUN
+база	база	NOUN
+базы	база	NOUN
+модель	модель	NOUN
+модели	модель	NOUN
+результат	результат	NOUN
+результата	результат	NOUN
+результаты	результат	NOUN
+пример	пример	NOUN
+примера	пример	NOUN
+примеры	пример	NOUN
+значение	значение	NOUN
+значения	значение	NOUN
+время	время	NOUN
+времени	время	NOUN
+временем	время	NOUN
+год	год	NOUN
+года	год	NOUN
+году	год	NOUN
+годы	год	NOUN
+лет	год	NOUN
+человек	человек	NOUN
+человека	человек	NOUN
+люди	человек	NOUN
+пальто	пальто	NOUN
+метро	метро	NOUN
+красный	красный	ADJF
+красного	красный	ADJF
+красная	красный	ADJF
+красные	красный	ADJF
+новый	новый	ADJF
+нового	новый	ADJF
+новые	новый	ADJF
+делать	делать	INFN
+делает	делать	VERB
+делают	делать	VERB
+делал	делать	VERB
+писать	писать	INFN
+пишет	писать	VERB
+писали	писать	VERB
+стали	стать	VERB
+стали	сталь	NOUN

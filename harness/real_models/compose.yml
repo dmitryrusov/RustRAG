@@ -1,0 +1,37 @@
+name: rustrag-real-models
+
+services:
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    gpus: all
+    command:
+      - -m
+      - /models/gemma-4-E4B-it-Q4_K_M.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - -c
+      - "4096"
+      - -np
+      - "1"
+      - --jinja
+      - --reasoning
+      - "off"
+    volumes:
+      - ../../vendor/models:/models:ro
+    ports:
+      - "18081:8080"
+
+  embed:
+    image: rustrag-frida-embed:latest
+    build: .
+    gpus: all
+    environment:
+      MODEL_DIR: /models/frida
+      BATCH: "8"
+      DEVICE: cuda
+    volumes:
+      - ../../vendor/models:/models:ro
+    ports:
+      - "18082:8000"

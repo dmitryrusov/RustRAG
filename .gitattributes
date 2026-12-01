@@ -1,0 +1,6 @@
+# Normalize every text file to LF so the crate, the Python harness and the
+# golden corpus behave identically on Linux and Windows.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.exe binary

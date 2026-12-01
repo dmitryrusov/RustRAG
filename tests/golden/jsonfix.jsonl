@@ -1,0 +1,241 @@
+{"text": "", "fence": "", "opener": null, "index": -1, "slice": ""}
+{"text": "   ", "fence": "   ", "opener": null, "index": -1, "slice": "   "}
+{"text": "no json here", "fence": "no json here", "opener": null, "index": -1, "slice": "no json here"}
+{"text": "{\"a\": 1}", "fence": "{\"a\": 1}", "opener": "{", "index": 0, "slice": "{\"a\": 1}"}
+{"text": "```json\n{\"a\": 1}\n```", "fence": "{\"a\": 1}", "opener": "{", "index": 8, "slice": "```json\n{\"a\": 1}"}
+{"text": "```{\"a\": 1}```", "fence": "{\"a\": 1}", "opener": "{", "index": 3, "slice": "```{\"a\": 1}"}
+{"text": "~~~json {\"a\": 1} ~~~", "fence": "{\"a\": 1}", "opener": "{", "index": 8, "slice": "~~~json {\"a\": 1}"}
+{"text": "````json\n{\"a\": \"```\"}\n````", "fence": "{\"a\": \"```\"}", "opener": "{", "index": 9, "slice": "````json\n{\"a\": \"```\"}"}
+{"text": "```json\n{\"a\": 1}\n``", "fence": "```json\n{\"a\": 1}\n``", "opener": "{", "index": 8, "slice": "```json\n{\"a\": 1}"}
+{"text": "```json", "fence": "```json", "opener": null, "index": -1, "slice": "```json"}
+{"text": "Here is the result: {\"a\": 1}", "fence": "Here is the result: {\"a\": 1}", "opener": "{", "index": 20, "slice": "Here is the result: {\"a\": 1}"}
+{"text": "Here's the note: {\"a\": 1}", "fence": "Here's the note: {\"a\": 1}", "opener": "{", "index": 17, "slice": "Here's the note: {\"a\": 1}"}
+{"text": "Result #1: {\"a\": 1}", "fence": "Result #1: {\"a\": 1}", "opener": "{", "index": 11, "slice": "Result #1: {\"a\": 1}"}
+{"text": "Source: http://x//y#z {\"a\": 1}", "fence": "Source: http://x//y#z {\"a\": 1}", "opener": "{", "index": 22, "slice": "Source: http://x//y#z {\"a\": 1}"}
+{"text": "{\"a\": 1} trailing {brace}", "fence": "{\"a\": 1} trailing {brace}", "opener": "{", "index": 0, "slice": "{\"a\": 1}"}
+{"text": "{\"a\": 1,} [1]", "fence": "{\"a\": 1,} [1]", "opener": "{", "index": 0, "slice": "{\"a\": 1,}"}
+{"text": "[{\"a\": 1}]", "fence": "[{\"a\": 1}]", "opener": "[", "index": 0, "slice": "[{\"a\": 1}"}
+{"text": "Here is the result: [{\"a\":1}]", "fence": "Here is the result: [{\"a\":1}]", "opener": "[", "index": 20, "slice": "Here is the result: [{\"a\":1}"}
+{"text": "['note', {\"a\":1}]", "fence": "['note', {\"a\":1}]", "opener": "[", "index": 0, "slice": "['note', {\"a\":1}"}
+{"text": "[}{\"a\":1}]", "fence": "[}{\"a\":1}]", "opener": "[", "index": 0, "slice": "[}{\"a\":1}]"}
+{"text": "\"oops [}{\"a\":1}]", "fence": "\"oops [}{\"a\":1}]", "opener": null, "index": -1, "slice": "\"oops [}{\"a\":1}]"}
+{"text": "{note} [{\"a\":1}]", "fence": "{note} [{\"a\":1}]", "opener": "{", "index": 0, "slice": "{note}"}
+{"text": "analysis: [draft] {\"a\":1}", "fence": "analysis: [draft] {\"a\":1}", "opener": "[", "index": 10, "slice": "analysis: [draft] {\"a\":1}"}
+{"text": "{a:1}", "fence": "{a:1}", "opener": "{", "index": 0, "slice": "{a:1}"}
+{"text": "{'a':1}", "fence": "{'a':1}", "opener": "{", "index": 0, "slice": "{'a':1}"}
+{"text": "{'a':'b',}", "fence": "{'a':'b',}", "opener": "{", "index": 0, "slice": "{'a':'b',}"}
+{"text": "{'a': '}'}", "fence": "{'a': '}'}", "opener": "{", "index": 0, "slice": "{'a': '}'}"}
+{"text": "{O'Reilly: 1}", "fence": "{O'Reilly: 1}", "opener": "{", "index": 0, "slice": "{O'Reilly: 1}"}
+{"text": "{'a': \"} \"}", "fence": "{'a': \"} \"}", "opener": "{", "index": 0, "slice": "{'a': \"} \"}"}
+{"text": "{\"a\": {\"b\": {\"c\": 1}}}", "fence": "{\"a\": {\"b\": {\"c\": 1}}}", "opener": "{", "index": 0, "slice": "{\"a\": {\"b\": {\"c\": 1}}}"}
+{"text": "{\"a\": 1", "fence": "{\"a\": 1", "opener": "{", "index": 0, "slice": "{\"a\": 1"}
+{"text": "{\"a\": \"unterminated", "fence": "{\"a\": \"unterminated", "opener": "{", "index": 0, "slice": "{\"a\": \"unterminated"}
+{"text": "{\"a\": 1} {\"b\": 2}", "fence": "{\"a\": 1} {\"b\": 2}", "opener": "{", "index": 0, "slice": "{\"a\": 1}"}
+{"text": "prefix \"quoted { brace\" {\"a\":1}", "fence": "prefix \"quoted { brace\" {\"a\":1}", "opener": "{", "index": 24, "slice": "prefix \"quoted { brace\" {\"a\":1}"}
+{"text": "prefix \"unclosed {\"a\":1}", "fence": "prefix \"unclosed {\"a\":1}", "opener": null, "index": -1, "slice": "prefix \"unclosed {\"a\":1}"}
+{"text": "{\"a\": [1, 2, 3], \"b\": null, \"c\": true}", "fence": "{\"a\": [1, 2, 3], \"b\": null, \"c\": true}", "opener": "{", "index": 0, "slice": "{\"a\": [1, 2, 3], \"b\": null, \"c\": true}"}
+{"text": "{\"中文\": \"值\"}", "fence": "{\"中文\": \"值\"}", "opener": "{", "index": 0, "slice": "{\"中文\": \"值\"}"}
+{"text": "```JSON\n{\"a\": 1}\n```", "fence": "{\"a\": 1}", "opener": "{", "index": 8, "slice": "```JSON\n{\"a\": 1}"}
+{"text": "```Json\n{\"a\": 1}\n```", "fence": "{\"a\": 1}", "opener": "{", "index": 8, "slice": "```Json\n{\"a\": 1}"}
+{"text": "```javascript\n{\"a\": 1}\n```", "fence": "javascript\n{\"a\": 1}", "opener": "{", "index": 14, "slice": "```javascript\n{\"a\": 1}"}
+{"text": "   ```json\n{\"a\": 1}\n```   ", "fence": "{\"a\": 1}", "opener": "{", "index": 11, "slice": "   ```json\n{\"a\": 1}"}
+{"text": "Here is the result: b}Here is the result: ", "fence": "Here is the result: b}Here is the result: ", "opener": null, "index": -1, "slice": "Here is the result: b}Here is the result: "}
+{"text": ":{truetrue", "fence": ":{truetrue", "opener": "{", "index": 1, "slice": ":{truetrue"}
+{"text": "\"q { \"{O'Reilly\t]", "fence": "\"q { \"{O'Reilly\t]", "opener": "{", "index": 6, "slice": "\"q { \"{O'Reilly\t]"}
+{"text": "]]\ttrailing ", "fence": "]]\ttrailing ", "opener": null, "index": -1, "slice": "]]\ttrailing "}
+{"text": "{brace}\"q { \"\"q { \"", "fence": "{brace}\"q { \"\"q { \"", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": ",ba\nHere is the result: ", "fence": ",ba\nHere is the result: ", "opener": null, "index": -1, "slice": ",ba\nHere is the result: "}
+{"text": "{brace} {'", "fence": "{brace} {'", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": "json\n,trailing ", "fence": "json\n,trailing ", "opener": null, "index": -1, "slice": "json\n,trailing "}
+{"text": "{", "fence": "{", "opener": "{", "index": 0, "slice": "{"}
+{"text": "{brace}a1", "fence": "{brace}a1", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": "]", "fence": "]", "opener": null, "index": -1, "slice": "]"}
+{"text": "jsonHere is the result: ,[{\"a\": 1}]O'Reilly```json\n'trailing ", "fence": "jsonHere is the result: ,[{\"a\": 1}]O'Reilly```json\n'trailing ", "opener": "[", "index": 25, "slice": "jsonHere is the result: ,[{\"a\": 1}"}
+{"text": "[Here is the result: \t\n1[1]'trailing ", "fence": "[Here is the result: \t\n1[1]'trailing ", "opener": "[", "index": 0, "slice": "[Here is the result: \t\n1[1]'trailing "}
+{"text": "b\n{\"a\": 1}]b}Here is the result: ", "fence": "b\n{\"a\": 1}]b}Here is the result: ", "opener": "{", "index": 2, "slice": "b\n{\"a\": 1}"}
+{"text": "null", "fence": "null", "opener": null, "index": -1, "slice": "null"}
+{"text": "}'[{\"a\": 1}]", "fence": "}'[{\"a\": 1}]", "opener": "[", "index": 2, "slice": "}'[{\"a\": 1}]"}
+{"text": "[{\"a\": 1}]", "fence": "[{\"a\": 1}]", "opener": "[", "index": 0, "slice": "[{\"a\": 1}"}
+{"text": "{\"a\": 1}Here is the result: Here is the result: true````{brace}", "fence": "{\"a\": 1}Here is the result: Here is the result: true````{brace}", "opener": "{", "index": 0, "slice": "{\"a\": 1}"}
+{"text": "{brace}", "fence": "{brace}", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": "[", "fence": "[", "opener": "[", "index": 0, "slice": "["}
+{"text": "```O'Reilly{\"a\": 1} ", "fence": "```O'Reilly{\"a\": 1} ", "opener": "{", "index": 11, "slice": "```O'Reilly{\"a\": 1}"}
+{"text": "{\"a\": 1}1{\"a\": 1,}:{brace}true", "fence": "{\"a\": 1}1{\"a\": 1,}:{brace}true", "opener": "{", "index": 0, "slice": "{\"a\": 1}"}
+{"text": "}", "fence": "}", "opener": null, "index": -1, "slice": "}"}
+{"text": "b```json\n{brace}trailing ```json\n````[{\"a\": 1}][", "fence": "b```json\n{brace}trailing ```json\n````[{\"a\": 1}][", "opener": "{", "index": 9, "slice": "b```json\n{brace}"}
+{"text": "\"q { \"b", "fence": "\"q { \"b", "opener": null, "index": -1, "slice": "\"q { \"b"}
+{"text": "json{\"a\": 1}{brace}trueb{brace}1```", "fence": "json{\"a\": 1}{brace}trueb{brace}1```", "opener": "{", "index": 4, "slice": "json{\"a\": 1}"}
+{"text": " ~~~{O'Reilly", "fence": " ~~~{O'Reilly", "opener": "{", "index": 4, "slice": " ~~~{O'Reilly"}
+{"text": "JSON[", "fence": "JSON[", "opener": "[", "index": 4, "slice": "JSON["}
+{"text": ":```json\n\"", "fence": ":```json\n\"", "opener": null, "index": -1, "slice": ":```json\n\""}
+{"text": "[\"", "fence": "[\"", "opener": "[", "index": 0, "slice": "[\""}
+{"text": "[1]\t", "fence": "[1]\t", "opener": "[", "index": 0, "slice": "[1]\t"}
+{"text": "````", "fence": "````", "opener": null, "index": -1, "slice": "````"}
+{"text": "[{\"a\": 1}]```````", "fence": "[{\"a\": 1}]```````", "opener": "[", "index": 0, "slice": "[{\"a\": 1}"}
+{"text": "1{\"a\": 1}{}```json\nnull", "fence": "1{\"a\": 1}{}```json\nnull", "opener": "{", "index": 1, "slice": "1{\"a\": 1}"}
+{"text": "1```json\n]1\n", "fence": "1```json\n]1\n", "opener": null, "index": -1, "slice": "1```json\n]1\n"}
+{"text": "trailing ", "fence": "trailing ", "opener": null, "index": -1, "slice": "trailing "}
+{"text": "null\t}", "fence": "null\t}", "opener": null, "index": -1, "slice": "null\t}"}
+{"text": "```json\n:JSONtrailing ", "fence": "```json\n:JSONtrailing ", "opener": null, "index": -1, "slice": "```json\n:JSONtrailing "}
+{"text": ",{brace}```json\n{brace}true\"q { \"null", "fence": ",{brace}```json\n{brace}true\"q { \"null", "opener": "{", "index": 1, "slice": ",{brace}"}
+{"text": "1````", "fence": "1````", "opener": null, "index": -1, "slice": "1````"}
+{"text": "O'Reilly```:,", "fence": "O'Reilly```:,", "opener": null, "index": -1, "slice": "O'Reilly```:,"}
+{"text": "{", "fence": "{", "opener": "{", "index": 0, "slice": "{"}
+{"text": ":{brace} ```true]Here is the result:  ", "fence": ":{brace} ```true]Here is the result:  ", "opener": "{", "index": 1, "slice": ":{brace}"}
+{"text": "trailing ", "fence": "trailing ", "opener": null, "index": -1, "slice": "trailing "}
+{"text": "\"{JSONnull[1]],{\"a\": 1}", "fence": "\"{JSONnull[1]],{\"a\": 1}", "opener": null, "index": -1, "slice": "\"{JSONnull[1]],{\"a\": 1}"}
+{"text": ":{\"a\": 1}]", "fence": ":{\"a\": 1}]", "opener": "{", "index": 1, "slice": ":{\"a\": 1}"}
+{"text": "b", "fence": "b", "opener": null, "index": -1, "slice": "b"}
+{"text": "{ [}{{[1]}", "fence": "{ [}{{[1]}", "opener": "{", "index": 0, "slice": "{ [}"}
+{"text": "JSONb{\"a\": 1,}{", "fence": "JSONb{\"a\": 1,}{", "opener": "{", "index": 5, "slice": "JSONb{\"a\": 1,}"}
+{"text": "]}O'Reilly\"null", "fence": "]}O'Reilly\"null", "opener": null, "index": -1, "slice": "]}O'Reilly\"null"}
+{"text": "json\t{brace}", "fence": "json\t{brace}", "opener": "{", "index": 5, "slice": "json\t{brace}"}
+{"text": "\n{\"a\": 1}", "fence": "\n{\"a\": 1}", "opener": "{", "index": 1, "slice": "\n{\"a\": 1}"}
+{"text": "['a:json```json\n\"q { \"", "fence": "['a:json```json\n\"q { \"", "opener": "[", "index": 0, "slice": "['a:json```json\n\"q { \""}
+{"text": "Here is the result: :```json\n\"q { \"```json\n[b", "fence": "Here is the result: :```json\n\"q { \"```json\n[b", "opener": "[", "index": 43, "slice": "Here is the result: :```json\n\"q { \"```json\n[b"}
+{"text": "[[{\"a\": 1}][1]\"q { \"'{}```", "fence": "[[{\"a\": 1}][1]\"q { \"'{}```", "opener": "[", "index": 0, "slice": "[[{\"a\": 1}"}
+{"text": "\"q { \"~~~json1true}```", "fence": "\"q { \"~~~json1true}```", "opener": null, "index": -1, "slice": "\"q { \"~~~json1true}```"}
+{"text": "\n\"q { \"'{\"a\": 1,}[aHere is the result: ", "fence": "\n\"q { \"'{\"a\": 1,}[aHere is the result: ", "opener": "{", "index": 8, "slice": "\n\"q { \"'{\"a\": 1,}"}
+{"text": ",```1true", "fence": ",```1true", "opener": null, "index": -1, "slice": ",```1true"}
+{"text": ",]1\ta''\"q { \"", "fence": ",]1\ta''\"q { \"", "opener": null, "index": -1, "slice": ",]1\ta''\"q { \""}
+{"text": "},", "fence": "},", "opener": null, "index": -1, "slice": "},"}
+{"text": "[1] ````{\"q { \"{", "fence": "[1] ````{\"q { \"{", "opener": "[", "index": 0, "slice": "[1] ````{\"q { \"{"}
+{"text": "true```json\ntrue", "fence": "true```json\ntrue", "opener": null, "index": -1, "slice": "true```json\ntrue"}
+{"text": "````", "fence": "````", "opener": null, "index": -1, "slice": "````"}
+{"text": "```json\ntrailing \"q { \"[{\"a\": 1}]:~~~[1]{brace}", "fence": "```json\ntrailing \"q { \"[{\"a\": 1}]:~~~[1]{brace}", "opener": "[", "index": 23, "slice": "```json\ntrailing \"q { \"[{\"a\": 1}"}
+{"text": "\t\tb'JSONjson", "fence": "\t\tb'JSONjson", "opener": null, "index": -1, "slice": "\t\tb'JSONjson"}
+{"text": "{brace}~~~]{\"a\": 1}}O'Reilly", "fence": "{brace}~~~]{\"a\": 1}}O'Reilly", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": "\t", "fence": "\t", "opener": null, "index": -1, "slice": "\t"}
+{"text": "{null\"1:\n{\"a\": 1,}", "fence": "{null\"1:\n{\"a\": 1,}", "opener": "{", "index": 0, "slice": "{null\"1:\n{\"a\": 1,}"}
+{"text": "{brace}true````", "fence": "{brace}true````", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": " ```{brace}\"q { \"aJSON\ttrailing ", "fence": " ```{brace}\"q { \"aJSON\ttrailing ", "opener": "{", "index": 4, "slice": " ```{brace}"}
+{"text": "nullO'Reilly", "fence": "nullO'Reilly", "opener": null, "index": -1, "slice": "nullO'Reilly"}
+{"text": "JSONHere is the result: ", "fence": "JSONHere is the result: ", "opener": null, "index": -1, "slice": "JSONHere is the result: "}
+{"text": "1[1]", "fence": "1[1]", "opener": "[", "index": 1, "slice": "1[1]"}
+{"text": "true'O'Reilly}{\"a\": 1,}```` :", "fence": "true'O'Reilly}{\"a\": 1,}```` :", "opener": "{", "index": 14, "slice": "true'O'Reilly}{\"a\": 1,}```` :"}
+{"text": "O'Reilly\"~~~}", "fence": "O'Reilly\"~~~}", "opener": null, "index": -1, "slice": "O'Reilly\"~~~}"}
+{"text": "\ntrailing ", "fence": "\ntrailing ", "opener": null, "index": -1, "slice": "\ntrailing "}
+{"text": "JSONnull'\n", "fence": "JSONnull'\n", "opener": null, "index": -1, "slice": "JSONnull'\n"}
+{"text": "```json\n\n", "fence": "```json\n\n", "opener": null, "index": -1, "slice": "```json\n\n"}
+{"text": "[\"```json\n :", "fence": "[\"```json\n :", "opener": "[", "index": 0, "slice": "[\"```json\n :"}
+{"text": "anull```json\n", "fence": "anull```json\n", "opener": null, "index": -1, "slice": "anull```json\n"}
+{"text": "````\"q { \"{```json\n{\"a\": 1}\t````JSON", "fence": "````\"q { \"{```json\n{\"a\": 1}\t````JSON", "opener": "{", "index": 10, "slice": "````\"q { \"{```json\n{\"a\": 1}\t````JSON"}
+{"text": "{brace}{\"a\": 1,}b~~~\"null~~~O'Reilly", "fence": "{brace}{\"a\": 1,}b~~~\"null~~~O'Reilly", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": "{brace}:Here is the result:  ,\"q { \"", "fence": "{brace}:Here is the result:  ,\"q { \"", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": "{json}{brace}", "fence": "{json}{brace}", "opener": "{", "index": 0, "slice": "{json}"}
+{"text": "{brace} :```", "fence": "{brace} :```", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": "\"q { \" ```````", "fence": "\"q { \" ```````", "opener": null, "index": -1, "slice": "\"q { \" ```````"}
+{"text": "{\"a\": 1,}{\"a\": 1,}[1][\"}'", "fence": "{\"a\": 1,}{\"a\": 1,}[1][\"}'", "opener": "{", "index": 0, "slice": "{\"a\": 1,}"}
+{"text": "]\"q { \"\n ", "fence": "]\"q { \"\n ", "opener": null, "index": -1, "slice": "]\"q { \"\n "}
+{"text": ",", "fence": ",", "opener": null, "index": -1, "slice": ","}
+{"text": "jsonJSON]\n\n,null", "fence": "jsonJSON]\n\n,null", "opener": null, "index": -1, "slice": "jsonJSON]\n\n,null"}
+{"text": "````Here is the result: {\"a\": 1,}nullbO'Reilly{\"a\": 1,}", "fence": "````Here is the result: {\"a\": 1,}nullbO'Reilly{\"a\": 1,}", "opener": "{", "index": 24, "slice": "````Here is the result: {\"a\": 1,}"}
+{"text": "{\"a\": 1}```O'Reilly[{\"a\": 1}]", "fence": "{\"a\": 1}```O'Reilly[{\"a\": 1}]", "opener": "{", "index": 0, "slice": "{\"a\": 1}"}
+{"text": "\nb```[", "fence": "\nb```[", "opener": "[", "index": 5, "slice": "\nb```["}
+{"text": "\t{\"a\": 1,}true{\"a\": 1,}", "fence": "\t{\"a\": 1,}true{\"a\": 1,}", "opener": "{", "index": 1, "slice": "\t{\"a\": 1,}"}
+{"text": "\n", "fence": "\n", "opener": null, "index": -1, "slice": "\n"}
+{"text": "O'Reilly", "fence": "O'Reilly", "opener": null, "index": -1, "slice": "O'Reilly"}
+{"text": "{\"a\": 1,}trailing }{\"a\": 1,}{\"a\": 1}true1", "fence": "{\"a\": 1,}trailing }{\"a\": 1,}{\"a\": 1}true1", "opener": "{", "index": 0, "slice": "{\"a\": 1,}"}
+{"text": "{brace}", "fence": "{brace}", "opener": "{", "index": 0, "slice": "{brace}"}
+{"text": "]1\"]Here is the result: 1[{\"a\": 1}", "fence": "]1\"]Here is the result: 1[{\"a\": 1}", "opener": null, "index": -1, "slice": "]1\"]Here is the result: 1[{\"a\": 1}"}
+{"text": ",aO'Reilly\tnullO'Reillyb", "fence": ",aO'Reilly\tnullO'Reillyb", "opener": null, "index": -1, "slice": ",aO'Reilly\tnullO'Reillyb"}
+{"text": "json'~~~{Here is the result: {brace}", "fence": "json'~~~{Here is the result: {brace}", "opener": "{", "index": 8, "slice": "json'~~~{Here is the result: {brace}"}
+{"text": "[1]\n[1]", "fence": "[1]\n[1]", "opener": "[", "index": 0, "slice": "[1]\n[1]"}
+{"text": "\"", "fence": "\"", "opener": null, "index": -1, "slice": "\""}
+{"text": "~~~1JSONa", "fence": "~~~1JSONa", "opener": null, "index": -1, "slice": "~~~1JSONa"}
+{"text": "{\"a\": 1,}", "fence": "{\"a\": 1,}", "opener": "{", "index": 0, "slice": "{\"a\": 1,}"}
+{"text": "[ ", "fence": "[ ", "opener": "[", "index": 0, "slice": "[ "}
+{"text": "\"'```json\nJSON~~~{\"a\": 1,}", "fence": "\"'```json\nJSON~~~{\"a\": 1,}", "opener": null, "index": -1, "slice": "\"'```json\nJSON~~~{\"a\": 1,}"}
+{"text": "{:JSONtrailing ````", "fence": "{:JSONtrailing ````", "opener": "{", "index": 0, "slice": "{:JSONtrailing ````"}
+{"text": "\"q { \"", "fence": "\"q { \"", "opener": null, "index": -1, "slice": "\"q { \""}
+{"text": "nullJSONjson{brace}}", "fence": "nullJSONjson{brace}}", "opener": "{", "index": 12, "slice": "nullJSONjson{brace}"}
+{"text": "truetrailing ]\n{\"a\": 1,}\"q { \"{", "fence": "truetrailing ]\n{\"a\": 1,}\"q { \"{", "opener": "{", "index": 15, "slice": "truetrailing ]\n{\"a\": 1,}"}
+{"text": "truetrailing :", "fence": "truetrailing :", "opener": null, "index": -1, "slice": "truetrailing :"}
+{"text": "[a{brace}\n```json\n````", "fence": "[a{brace}\n```json\n````", "opener": "[", "index": 0, "slice": "[a{brace}"}
+{"text": "```json\n:}", "fence": "```json\n:}", "opener": null, "index": -1, "slice": "```json\n:}"}
+{"text": "1````[JSON1", "fence": "1````[JSON1", "opener": "[", "index": 5, "slice": "1````[JSON1"}
+{"text": "```[{\"a\": 1}]{trailing  ~~~true", "fence": "```[{\"a\": 1}]{trailing  ~~~true", "opener": "[", "index": 3, "slice": "```[{\"a\": 1}"}
+{"text": "{\"a\": 1}1[{\"a\": 1}] a[", "fence": "{\"a\": 1}1[{\"a\": 1}] a[", "opener": "{", "index": 0, "slice": "{\"a\": 1}"}
+{"text": "{\"a\": 1,}", "fence": "{\"a\": 1,}", "opener": "{", "index": 0, "slice": "{\"a\": 1,}"}
+{"text": "```btrailing ,JSON]", "fence": "```btrailing ,JSON]", "opener": null, "index": -1, "slice": "```btrailing ,JSON]"}
+{"text": "[1] ba}{\"a\": 1,}", "fence": "[1] ba}{\"a\": 1,}", "opener": "[", "index": 0, "slice": "[1] ba}{\"a\": 1,}"}
+{"text": "a{\"a\": 1}null[1],O'Reilly", "fence": "a{\"a\": 1}null[1],O'Reilly", "opener": "{", "index": 1, "slice": "a{\"a\": 1}"}
+{"text": "]```json\n", "fence": "]```json\n", "opener": null, "index": -1, "slice": "]```json\n"}
+{"text": "{a```", "fence": "{a```", "opener": "{", "index": 0, "slice": "{a```"}
+{"text": "]{trailing \t{\"a\": 1,}O'ReillyO'Reilly", "fence": "]{trailing \t{\"a\": 1,}O'ReillyO'Reilly", "opener": "{", "index": 1, "slice": "]{trailing \t{\"a\": 1,}O'ReillyO'Reilly"}
+{"text": "[~~~,", "fence": "[~~~,", "opener": "[", "index": 0, "slice": "[~~~,"}
+{"text": "JSON\"q { \"{\"a\": 1}````\ttrue\"", "fence": "JSON\"q { \"{\"a\": 1}````\ttrue\"", "opener": "{", "index": 10, "slice": "JSON\"q { \"{\"a\": 1}"}
+{"text": " ,O'Reilly{\n{brace}", "fence": " ,O'Reilly{\n{brace}", "opener": "{", "index": 10, "slice": " ,O'Reilly{\n{brace}"}
+{"text": "truetrue,{\"a\": 1}```` \"q { \"", "fence": "truetrue,{\"a\": 1}```` \"q { \"", "opener": "{", "index": 9, "slice": "truetrue,{\"a\": 1}"}
+{"text": "'````Here is the result: ", "fence": "'````Here is the result: ", "opener": null, "index": -1, "slice": "'````Here is the result: "}
+{"text": "[1]null{null{\"a\": 1}", "fence": "[1]null{null{\"a\": 1}", "opener": "[", "index": 0, "slice": "[1]null{null{\"a\": 1}"}
+{"text": "{,{\"a\": 1,}", "fence": "{,{\"a\": 1,}", "opener": "{", "index": 0, "slice": "{,{\"a\": 1,}"}
+{"text": "```json\n~~~':\"trailing ", "fence": "```json\n~~~':\"trailing ", "opener": null, "index": -1, "slice": "```json\n~~~':\"trailing "}
+{"text": "trailing ```json\n```json\nJSON\n", "fence": "trailing ```json\n```json\nJSON\n", "opener": null, "index": -1, "slice": "trailing ```json\n```json\nJSON\n"}
+{"text": "]b [{\"a\": 1}", "fence": "]b [{\"a\": 1}", "opener": "[", "index": 3, "slice": "]b [{\"a\": 1}"}
+{"text": "````'true1Here is the result: \t1[{\"a\": 1}]", "fence": "````'true1Here is the result: \t1[{\"a\": 1}]", "opener": "[", "index": 32, "slice": "````'true1Here is the result: \t1[{\"a\": 1}"}
+{"text": "~~~\t  ", "fence": "~~~\t  ", "opener": null, "index": -1, "slice": "~~~\t  "}
+{"text": "{\"a\": 1,}", "fence": "{\"a\": 1,}", "opener": "{", "index": 0, "slice": "{\"a\": 1,}"}
+{"text": "1[{\"a\": 1}]\t``````", "fence": "1[{\"a\": 1}]\t``````", "opener": "[", "index": 1, "slice": "1[{\"a\": 1}"}
+{"text": "\tJSONJSONnull", "fence": "\tJSONJSONnull", "opener": null, "index": -1, "slice": "\tJSONJSONnull"}
+{"text": "[{\"a\": 1}]```\t:{brace}1", "fence": "[{\"a\": 1}]```\t:{brace}1", "opener": "[", "index": 0, "slice": "[{\"a\": 1}"}
+{"text": "json~~~:[1]", "fence": "json~~~:[1]", "opener": "[", "index": 8, "slice": "json~~~:[1]"}
+{"text": "true\n", "fence": "true\n", "opener": null, "index": -1, "slice": "true\n"}
+{"text": "```json\n]null\"q { \"}}", "fence": "```json\n]null\"q { \"}}", "opener": null, "index": -1, "slice": "```json\n]null\"q { \"}}"}
+{"text": "{\"a\": 1,}b", "fence": "{\"a\": 1,}b", "opener": "{", "index": 0, "slice": "{\"a\": 1,}"}
+{"text": "```json\n\n\"", "fence": "```json\n\n\"", "opener": null, "index": -1, "slice": "```json\n\n\""}
+{"text": "jsona{{\"a\": 1}", "fence": "jsona{{\"a\": 1}", "opener": "{", "index": 5, "slice": "jsona{{\"a\": 1}"}
+{"text": "null\"````~~~", "fence": "null\"````~~~", "opener": null, "index": -1, "slice": "null\"````~~~"}
+{"text": "Here is the result: jsonnull\"", "fence": "Here is the result: jsonnull\"", "opener": null, "index": -1, "slice": "Here is the result: jsonnull\""}
+{"text": "\"\n", "fence": "\"\n", "opener": null, "index": -1, "slice": "\"\n"}
+{"text": "[1]", "fence": "[1]", "opener": "[", "index": 0, "slice": "[1]"}
+{"text": ",{\"q { \"```json\n'::}", "fence": ",{\"q { \"```json\n'::}", "opener": "{", "index": 1, "slice": ",{\"q { \"```json\n'::}"}
+{"text": "```json\n", "fence": "```json\n", "opener": null, "index": -1, "slice": "```json\n"}
+{"text": "ajson```{\"a\": 1}json[{\"a\": 1}", "fence": "ajson```{\"a\": 1}json[{\"a\": 1}", "opener": "{", "index": 8, "slice": "ajson```{\"a\": 1}"}
+{"text": " {\"a\": 1}{'trueJSON", "fence": " {\"a\": 1}{'trueJSON", "opener": "{", "index": 1, "slice": " {\"a\": 1}"}
+{"text": "[1]{\"a\": 1,}jsonJSON{trueb'", "fence": "[1]{\"a\": 1,}jsonJSON{trueb'", "opener": "[", "index": 0, "slice": "[1]{\"a\": 1,}"}
+{"text": "Here is the result: \"q { \",[trailing true,", "fence": "Here is the result: \"q { \",[trailing true,", "opener": "[", "index": 27, "slice": "Here is the result: \"q { \",[trailing true,"}
+{"text": "````true", "fence": "````true", "opener": null, "index": -1, "slice": "````true"}
+{"text": "O'Reillytrue{\"a\": 1}nullO'Reilly```json\nO'Reilly", "fence": "O'Reillytrue{\"a\": 1}nullO'Reilly```json\nO'Reilly", "opener": "{", "index": 12, "slice": "O'Reillytrue{\"a\": 1}"}
+{"text": "\n\"q { \"", "fence": "\n\"q { \"", "opener": null, "index": -1, "slice": "\n\"q { \""}
+{"text": "a\"q { \"1{1JSON{\"a\": 1,}", "fence": "a\"q { \"1{1JSON{\"a\": 1,}", "opener": "{", "index": 8, "slice": "a\"q { \"1{1JSON{\"a\": 1,}"}
+{"text": "````true ", "fence": "````true ", "opener": null, "index": -1, "slice": "````true "}
+{"text": "nulljsonHere is the result: json", "fence": "nulljsonHere is the result: json", "opener": null, "index": -1, "slice": "nulljsonHere is the result: json"}
+{"text": ",", "fence": ",", "opener": null, "index": -1, "slice": ","}
+{"text": "a],```json\n\n':}", "fence": "a],```json\n\n':}", "opener": null, "index": -1, "slice": "a],```json\n\n':}"}
+{"text": "b", "fence": "b", "opener": null, "index": -1, "slice": "b"}
+{"text": "}Here is the result: json\"q { \"```[{\"a\": 1}]:", "fence": "}Here is the result: json\"q { \"```[{\"a\": 1}]:", "opener": "[", "index": 34, "slice": "}Here is the result: json\"q { \"```[{\"a\": 1}]:"}
+{"text": "\"nulltrue},jsona1", "fence": "\"nulltrue},jsona1", "opener": null, "index": -1, "slice": "\"nulltrue},jsona1"}
+{"text": "~~~}{\"a\": 1}```O'Reilly{brace}\"q { \"", "fence": "~~~}{\"a\": 1}```O'Reilly{brace}\"q { \"", "opener": "{", "index": 4, "slice": "~~~}{\"a\": 1}```O'Reilly{brace}\"q { \""}
+{"text": "~~~'\t", "fence": "~~~'\t", "opener": null, "index": -1, "slice": "~~~'\t"}
+{"text": "a", "fence": "a", "opener": null, "index": -1, "slice": "a"}
+{"text": "true]```````O'Reilly[:true", "fence": "true]```````O'Reilly[:true", "opener": "[", "index": 20, "slice": "true]```````O'Reilly[:true"}
+{"text": "```:", "fence": "```:", "opener": null, "index": -1, "slice": "```:"}
+{"text": "]1Here is the result: {\"a\": 1}true", "fence": "]1Here is the result: {\"a\": 1}true", "opener": "{", "index": 22, "slice": "]1Here is the result: {\"a\": 1}"}
+{"text": "```\tb```{\"a\": 1}", "fence": "```\tb```{\"a\": 1}", "opener": "{", "index": 8, "slice": "```\tb```{\"a\": 1}"}
+{"text": "```true``````json\n[{\"a\": 1}]\"q { \"]", "fence": "```true``````json\n[{\"a\": 1}]\"q { \"]", "opener": "[", "index": 18, "slice": "```true``````json\n[{\"a\": 1}"}
+{"text": ",,", "fence": ",,", "opener": null, "index": -1, "slice": ",,"}
+{"text": "```json\n[{\"a\": 1}]O'Reilly``````", "fence": "[{\"a\": 1}]O'Reilly", "opener": "[", "index": 8, "slice": "```json\n[{\"a\": 1}"}
+{"text": " \nHere is the result: \t{\"q { \"\n", "fence": " \nHere is the result: \t{\"q { \"\n", "opener": "{", "index": 23, "slice": " \nHere is the result: \t{\"q { \"\n"}
+{"text": ":1```]\"```json", "fence": ":1```]\"```json", "opener": null, "index": -1, "slice": ":1```]\"```json"}
+{"text": "\n,", "fence": "\n,", "opener": null, "index": -1, "slice": "\n,"}
+{"text": "{Here is the result: O'Reilly", "fence": "{Here is the result: O'Reilly", "opener": "{", "index": 0, "slice": "{Here is the result: O'Reilly"}
+{"text": "{\"a\": 1,}O'Reilly~~~:\t\t", "fence": "{\"a\": 1,}O'Reilly~~~:\t\t", "opener": "{", "index": 0, "slice": "{\"a\": 1,}"}
+{"text": "true{\"a\": 1}", "fence": "true{\"a\": 1}", "opener": "{", "index": 4, "slice": "true{\"a\": 1}"}
+{"text": "JSONajson\ntrue}:{", "fence": "JSONajson\ntrue}:{", "opener": "{", "index": 16, "slice": "JSONajson\ntrue}:{"}
+{"text": "```json\n[{\"a\": 1}'", "fence": "```json\n[{\"a\": 1}'", "opener": "[", "index": 8, "slice": "```json\n[{\"a\": 1}"}
+{"text": " ```\"q { \"]", "fence": " ```\"q { \"]", "opener": null, "index": -1, "slice": " ```\"q { \"]"}
+{"text": "\"{\"a\": 1}", "fence": "\"{\"a\": 1}", "opener": null, "index": -1, "slice": "\"{\"a\": 1}"}
+{"text": "Here is the result: null,```json\n", "fence": "Here is the result: null,```json\n", "opener": null, "index": -1, "slice": "Here is the result: null,```json\n"}
+{"text": "]:json", "fence": "]:json", "opener": null, "index": -1, "slice": "]:json"}
+{"text": "nullO'Reilly```jsonJSON", "fence": "nullO'Reilly```jsonJSON", "opener": null, "index": -1, "slice": "nullO'Reilly```jsonJSON"}
+{"text": "~~~\nb\n", "fence": "~~~\nb\n", "opener": null, "index": -1, "slice": "~~~\nb\n"}
+{"text": "\t[{\"a\": 1}]O'Reilly{\"a\": 1,}\"null{ ", "fence": "\t[{\"a\": 1}]O'Reilly{\"a\": 1,}\"null{ ", "opener": "[", "index": 1, "slice": "\t[{\"a\": 1}"}
+{"text": "\t", "fence": "\t", "opener": null, "index": -1, "slice": "\t"}
+{"text": "\t1[{\"a\": 1}]```json\n1\n{\"a\": 1,}", "fence": "\t1[{\"a\": 1}]```json\n1\n{\"a\": 1,}", "opener": "[", "index": 2, "slice": "\t1[{\"a\": 1}"}
+{"text": "JSON~~~", "fence": "JSON~~~", "opener": null, "index": -1, "slice": "JSON~~~"}
+{"text": "Here is the result: O'ReillyO'Reilly trailing ", "fence": "Here is the result: O'ReillyO'Reilly trailing ", "opener": null, "index": -1, "slice": "Here is the result: O'ReillyO'Reilly trailing "}
+{"text": "[{\"a\": 1}true[:''", "fence": "[{\"a\": 1}true[:''", "opener": "[", "index": 0, "slice": "[{\"a\": 1}"}
+{"text": "b", "fence": "b", "opener": null, "index": -1, "slice": "b"}
+{"text": "\"q { \"}true[{\"a\": 1}]1\n", "fence": "\"q { \"}true[{\"a\": 1}]1\n", "opener": "[", "index": 11, "slice": "\"q { \"}true[{\"a\": 1}]1\n"}
+{"text": "]O'Reilly{[1] Here is the result: atrailing ", "fence": "]O'Reilly{[1] Here is the result: atrailing ", "opener": "{", "index": 9, "slice": "]O'Reilly{[1] Here is the result: atrailing "}

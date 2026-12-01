@@ -1,0 +1,67 @@
+[package]
+name = "rustrag"
+version = "0.62.0"
+edition = "2021"
+rust-version = "1.85"
+description = "RustRAG: a memory-safe Rust RAG engine with graph retrieval, BM25 and multi-store workspaces"
+license = "MIT"
+readme = "README.md"
+keywords = ["rag", "graph-rag", "chunking", "bm25", "knowledge-graph"]
+categories = ["text-processing", "algorithms"]
+
+[lib]
+name = "rustrag"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustrag"
+path = "src/main.rs"
+
+[[test]]
+name = "entity_golden"
+path = "tests/entity.rs"
+
+[[test]]
+name = "properties_golden"
+path = "tests/properties.rs"
+
+[[test]]
+name = "workspace_golden"
+path = "tests/store.rs"
+
+[[test]]
+name = "search_golden"
+path = "tests/search.rs"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive"] }
+csv = "1.4"
+flate2 = "1"
+hmac = { version = "0.12", default-features = false }
+md-5 = "0.10"
+mongodb = { version = "3.10", default-features = false, features = ["rustls-tls", "compat-3-0-0"] }
+parquet = { version = "55", default-features = false, features = ["snap", "zstd", "brotli", "flate2"] }
+quick-xml = "0.31"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+regex = "1.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+sha2 = { version = "0.10", default-features = false }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "postgres"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower-http = { version = "0.6", features = ["cors", "limit"] }
+unicode-normalization = "0.1"
+once_cell = "1.21"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

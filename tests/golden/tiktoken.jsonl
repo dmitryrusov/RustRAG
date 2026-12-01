@@ -1,0 +1,280 @@
+{"text": "", "tokens": 0}
+{"text": " ", "tokens": 1}
+{"text": "\n", "tokens": 1}
+{"text": "hello world", "tokens": 2}
+{"text": "Привет, мир!", "tokens": 7}
+{"text": "it's we're they'll I'd", "tokens": 8}
+{"text": "it's", "tokens": 2}
+{"text": "12345", "tokens": 2}
+{"text": "1234567890", "tokens": 4}
+{"text": "0.95%", "tokens": 4}
+{"text": "a1b2c3", "tokens": 6}
+{"text": "foo_bar-baz", "tokens": 4}
+{"text": "  leading", "tokens": 2}
+{"text": "trailing  ", "tokens": 3}
+{"text": "a  b", "tokens": 3}
+{"text": "a\tb", "tokens": 2}
+{"text": "a\r\nb", "tokens": 3}
+{"text": "a\n\nb", "tokens": 3}
+{"text": "苹果 公司", "tokens": 6}
+{"text": "知识图谱将实体组织成网络。", "tokens": 15}
+{"text": "🙂🚀", "tokens": 5}
+{"text": "é combining", "tokens": 3}
+{"text": "zero​width", "tokens": 3}
+{"text": "ООО «Ромашка»", "tokens": 9}
+{"text": "http://example.com/path?q=1", "tokens": 8}
+{"text": "-- ... ?!", "tokens": 4}
+{"text": "42 42 42", "tokens": 5}
+{"text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "tokens": 38}
+{"text": "яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя", "tokens": 300}
+{"text": " nbsp", "tokens": 2}
+{"text": "»🙂.(", "tokens": 4}
+{"text": "知识I@world", "tokens": 6}
+{"text": "мир", "tokens": 2}
+{"text": " —Приветмирit's—苹果._", "tokens": 13}
+{"text": "x%?   're", "tokens": 6}
+{"text": "#", "tokens": 1}
+{"text": "/#_ ", "tokens": 3}
+{"text": "-​​_%_\n!", "tokens": 5}
+{"text": "苹果hello%weЯ\r\n知识—?0.5", "tokens": 16}
+{"text": "0.5)—,", "tokens": 5}
+{"text": "\\ёдокумент—!/Я-苹果​,hello", "tokens": 14}
+{"text": "?I/,?4567»", "tokens": 7}
+{"text": "'s\r\n苹果ё %​Ihello", "tokens": 11}
+{"text": "\t", "tokens": 1}
+{"text": "\r\nweЁ!​Привет Я", "tokens": 11}
+{"text": "hello苹果»@!I«((/@'re", "tokens": 13}
+{"text": "._4567мир?", "tokens": 6}
+{"text": "123.@-,hello«it's_-\\—", "tokens": 10}
+{"text": "hello4567%_  .Привет", "tokens": 10}
+{"text": "​ ёhello  ёЁ ", "tokens": 10}
+{"text": ".@it's!", "tokens": 4}
+{"text": "Я知识 ?知识4567--документдокумент(", "tokens": 17}
+{"text": "🙂4567Ё ).worldёмир?", "tokens": 12}
+{"text": "​知识Привет🙂\t\r\nЯ\\Москва  ", "tokens": 17}
+{"text": "-I\t", "tokens": 2}
+{"text": "it'sworld's»-#苹果документ", "tokens": 12}
+{"text": "документ\r\n\t知识知识", "tokens": 10}
+{"text": "«#_Москва(«_hello%​", "tokens": 13}
+{"text": "@it's»苹果?\\%)", "tokens": 9}
+{"text": "Москва)Ё%", "tokens": 8}
+{"text": " Привет  Ё  _'re\\Привет", "tokens": 15}
+{"text": "#.'re.ёЯ", "tokens": 6}
+{"text": "'re/weё\n're 知识Ё ", "tokens": 12}
+{"text": "we0.5 _#«", "tokens": 8}
+{"text": ")/_»", "tokens": 3}
+{"text": "/4567,\t知识4567", "tokens": 10}
+{"text": "!\r\nx're", "tokens": 3}
+{"text": "​", "tokens": 1}
+{"text": "world0.5hello.!知识.Привет,'re?/", "tokens": 17}
+{"text": "#(Я#🙂»-'reI", "tokens": 10}
+{"text": "4567,?", "tokens": 4}
+{"text": "hello 知识_", "tokens": 6}
+{"text": "ЁМосква're#x/Яё", "tokens": 12}
+{"text": "Ёworld,\\Москва123苹果", "tokens": 12}
+{"text": " 0.5/?Я_\r\n0.5мир​\t.", "tokens": 15}
+{"text": ",", "tokens": 1}
+{"text": "ё@", "tokens": 2}
+{"text": "\\4567»0.5  xЁ  ", "tokens": 12}
+{"text": "'s 123\t?#123#\\Ё", "tokens": 10}
+{"text": "'re/helloworld.«", "tokens": 5}
+{"text": "0.5123I're", "tokens": 6}
+{"text": "wewe«4567​I", "tokens": 7}
+{"text": "worldЯ%? #", "tokens": 5}
+{"text": "\\hello/123%'reмир0.5wewe4567", "tokens": 15}
+{"text": "hello苹果  -,.'reworld%«Москва", "tokens": 15}
+{"text": "документ  .苹果% ", "tokens": 9}
+{"text": " 're​—\r\n123\r\n4567it's0.5Привет.", "tokens": 18}
+{"text": "it's're-Привет  ", "tokens": 8}
+{"text": "_Я", "tokens": 2}
+{"text": "Ё# #x?苹果're123", "tokens": 11}
+{"text": "ё#苹果苹果知识\n»知识!Я", "tokens": 18}
+{"text": "\t'swe    /123мир's苹果_123", "tokens": 14}
+{"text": "\r\n ЁМоскваx🙂документ12345670.5123苹果", "tokens": 22}
+{"text": "#知识'reit's's ?", "tokens": 9}
+{"text": "»I's知识hello\\(Привет(", "tokens": 12}
+{"text": "!.—we—it'sЯ  %Москва)", "tokens": 13}
+{"text": "it's0.5\t?\\!hello", "tokens": 9}
+{"text": "  ", "tokens": 1}
+{"text": "Iё", "tokens": 2}
+{"text": "«документ..x@", "tokens": 6}
+{"text": ".-@Привет're/-!hello", "tokens": 9}
+{"text": "@world", "tokens": 2}
+{"text": "- %'re«@?/hello", "tokens": 9}
+{"text": "world,", "tokens": 2}
+{"text": "\r\n#worldЁ\r\nhello's0.5​", "tokens": 12}
+{"text": "#'rewe", "tokens": 3}
+{"text": "\r\n", "tokens": 1}
+{"text": "документ4567.Привет", "tokens": 8}
+{"text": "#we're4567's're​Iwe\n", "tokens": 11}
+{"text": "«мир  —", "tokens": 5}
+{"text": "ё!мир#.'re", "tokens": 7}
+{"text": "документ0.5", "tokens": 5}
+{"text": "?—-\tI?@,мир/..", "tokens": 11}
+{"text": "_ )Я(", "tokens": 4}
+{"text": "123Я—«Ёit's(\t", "tokens": 10}
+{"text": "—苹果  Привет🙂#", "tokens": 11}
+{"text": "Ё's#", "tokens": 4}
+{"text": "知识4567»'re-🙂-", "tokens": 12}
+{"text": ")?(\t ,", "tokens": 4}
+{"text": "world's@Я", "tokens": 4}
+{"text": "\r\n),,_", "tokens": 3}
+{"text": "_-,x", "tokens": 3}
+{"text": "123_ЁIПриветЁ123苹果%", "tokens": 15}
+{"text": "_", "tokens": 1}
+{"text": "worldx(!.world\n\n?ё", "tokens": 8}
+{"text": "'s知识-\t(苹果@%", "tokens": 12}
+{"text": "Привет", "tokens": 3}
+{"text": "\n(知识)", "tokens": 6}
+{"text": "ё4567?​'re \r\n", "tokens": 8}
+{"text": "#Ё\\\n.Ёмир123", "tokens": 10}
+{"text": "苹果's", "tokens": 4}
+{"text": "документ-?\r\n!\t", "tokens": 6}
+{"text": ")(ЁМосква\t!_", "tokens": 10}
+{"text": "\n%мирмир\r\nit's", "tokens": 9}
+{"text": "!»4567«🙂'swe知识документ", "tokens": 15}
+{"text": ")_4567xxweЁ're?", "tokens": 9}
+{"text": "苹果're🙂@@", "tokens": 7}
+{"text": "'s​ё", "tokens": 3}
+{"text": "\n\n", "tokens": 1}
+{"text": "I​", "tokens": 2}
+{"text": " «@​xit'sworld.-4567)", "tokens": 10}
+{"text": "ё xдокументI.it's", "tokens": 7}
+{"text": "🙂!\\Москва!I/🙂-/,,", "tokens": 13}
+{"text": "I\n,🙂 I(0.50.5helloмир ", "tokens": 16}
+{"text": "Привет\t  \n知识world", "tokens": 8}
+{"text": "🙂it's!(Приветx  )🙂Я", "tokens": 14}
+{"text": "x,Привет—!)", "tokens": 7}
+{"text": "\t ,", "tokens": 2}
+{"text": "ё,🙂", "tokens": 4}
+{"text": "Яёёx\t知识%ёЁ,ё", "tokens": 14}
+{"text": "Я", "tokens": 1}
+{"text": "%Привет\tЁ", "tokens": 7}
+{"text": "123_123.ё\n%/\r\nit's\\", "tokens": 11}
+{"text": "@'re/мирI /«)Привет", "tokens": 13}
+{"text": "知识's0.5world0.5's", "tokens": 12}
+{"text": " @Москваx\n're«-x", "tokens": 12}
+{"text": "/Ё", "tokens": 3}
+{"text": "/\t_#_#!»\t_", "tokens": 9}
+{"text": "4567мир#\\​\t_", "tokens": 8}
+{"text": "мир 知识123 ", "tokens": 8}
+{"text": " (🙂_ЁдокументПривет's ", "tokens": 13}
+{"text": "Я\r\nдокумент    ,%", "tokens": 7}
+{"text": "​", "tokens": 1}
+{"text": "4567!123​知识—🙂it'shelloЯI»", "tokens": 17}
+{"text": "\t  _)Москва,0.50.5)(", "tokens": 13}
+{"text": "xЯ'sМосква?'shello\\ПриветЁЁ", "tokens": 18}
+{"text": "0.5  Привет're", "tokens": 8}
+{"text": "« it's(мир​知识\t4567.", "tokens": 14}
+{"text": "I知识!\tё%", "tokens": 8}
+{"text": "\t🙂x_Москвадокумент", "tokens": 11}
+{"text": "мир苹果/Я's苹果 документ知识-", "tokens": 17}
+{"text": "\\\\#документ-4567", "tokens": 7}
+{"text": "it'sworld苹果,/苹果苹果@(%", "tokens": 15}
+{"text": "worldxдокумент", "tokens": 4}
+{"text": "«/", "tokens": 2}
+{"text": "—", "tokens": 1}
+{"text": "%//-ё—", "tokens": 4}
+{"text": "ё123Привет\tЁ​(Iё", "tokens": 12}
+{"text": "—'re'sдокумент««ё\\", "tokens": 10}
+{"text": "МоскваПривет#", "tokens": 10}
+{"text": ")Я\r\n0.5(!", "tokens": 7}
+{"text": "документ\\\t  Я\t", "tokens": 7}
+{"text": "123I知识\r\n Привет!«", "tokens": 11}
+{"text": "документ", "tokens": 2}
+{"text": "苹果\\'reмир Москва#«", "tokens": 13}
+{"text": "%—helloё're're知识_", "tokens": 10}
+{"text": "4567  Я🙂it'sI苹果", "tokens": 13}
+{"text": "/ё?Привет\\I", "tokens": 8}
+{"text": "world", "tokens": 1}
+{"text": "«,  4567—I)\t—", "tokens": 10}
+{"text": "123're/#world", "tokens": 4}
+{"text": "123123ё,知识 ", "tokens": 8}
+{"text": "wehello4567\nwe»%Я »", "tokens": 11}
+{"text": "hello\tМосква,\\  \\", "tokens": 9}
+{"text": " \r\nё4567,helloЁ", "tokens": 8}
+{"text": "\nx\r\n/we« it's/,(документ", "tokens": 11}
+{"text": "?🙂)ё0.5ё_документ@.-", "tokens": 14}
+{"text": "\tx're\t", "tokens": 3}
+{"text": "))", "tokens": 1}
+{"text": "\\hello", "tokens": 2}
+{"text": "@​'shello)\t4567документ🙂4567Ё", "tokens": 17}
+{"text": "world%—!\r\n/helloПриветМосква4567's0.5", "tokens": 19}
+{"text": "hello-  Яit's@%»  🙂(", "tokens": 13}
+{"text": "0.5 ", "tokens": 4}
+{"text": "it's🙂're", "tokens": 6}
+{"text": "0.5ё-'re\r\n,(world»'s@", "tokens": 13}
+{"text": "Москва.ёI!hello#it's..123", "tokens": 14}
+{"text": "(we知识苹果I»)\\\n苹果мир", "tokens": 16}
+{"text": "🙂Москва_", "tokens": 7}
+{"text": "ёworld#we,?@/!worldit's", "tokens": 12}
+{"text": "-Я", "tokens": 2}
+{"text": "@—", "tokens": 2}
+{"text": ".", "tokens": 1}
+{"text": "'rehello're's知识? —,world", "tokens": 12}
+{"text": ".4567%документ0.5​​it's123-  4567", "tokens": 18}
+{"text": "_,»%.  ", "tokens": 4}
+{"text": "Москва_ПриветЁ\n,?/Привет\t", "tokens": 18}
+{"text": "),%​'s", "tokens": 5}
+{"text": "/知识(!/123​!(", "tokens": 9}
+{"text": "документё (Ё it's/知识I0.5", "tokens": 17}
+{"text": "(#.»x/  Ё«Москва", "tokens": 13}
+{"text": ",/Iit's苹果", "tokens": 7}
+{"text": ")Ё«4567", "tokens": 6}
+{"text": "\t知识", "tokens": 4}
+{"text": "  ", "tokens": 1}
+{"text": "hello1230.5Привет—", "tokens": 9}
+{"text": "\\'re )-%", "tokens": 5}
+{"text": "x're0.5@  ​\t​", "tokens": 11}
+{"text": "'re知识it'sx« 're", "tokens": 10}
+{"text": "we\r\n!", "tokens": 3}
+{"text": "ЯМосквадокумент@知识(Привет.4567", "tokens": 18}
+{"text": "?Москва @Ё,»知识", "tokens": 14}
+{"text": "I@4567документ%/%'re_", "tokens": 11}
+{"text": "?@", "tokens": 2}
+{"text": "\tЁ's/123's\r\n_", "tokens": 9}
+{"text": "%world苹果知识(-_\n", "tokens": 10}
+{"text": ",Ё0.5知识ё知识?", "tokens": 14}
+{"text": "  it'sworld!苹果@知识", "tokens": 12}
+{"text": "@мир_!(ёё0.5it's", "tokens": 12}
+{"text": "документ4567", "tokens": 4}
+{"text": "123​ ,'shello#苹果hello", "tokens": 10}
+{"text": "ё'shello %)!Ё(", "tokens": 8}
+{"text": "-", "tokens": 1}
+{"text": "4567知识it's,?", "tokens": 9}
+{"text": "worldЁ  \n\t're", "tokens": 6}
+{"text": "@»@苹果x're.x", "tokens": 9}
+{"text": ",0.50.5\tЯМоскваё\r\n🙂 документ're", "tokens": 20}
+{"text": "—,-   xЯ知识#", "tokens": 10}
+{"text": "мир苹果​?%", "tokens": 8}
+{"text": "-?we,", "tokens": 4}
+{"text": "I🙂", "tokens": 3}
+{"text": "'s", "tokens": 1}
+{"text": "документ  мир мирМосква(we苹果's", "tokens": 17}
+{"text": "\n\r\nweПривет0.5-Москва—#苹果\n)", "tokens": 21}
+{"text": "​hello's0.5?world)Москва0.5's", "tokens": 17}
+{"text": "Я4567'sit's", "tokens": 6}
+{"text": "Я»«🙂ёМоскваМосква123-мир_", "tokens": 20}
+{"text": "/知识_123,", "tokens": 7}
+{"text": "Ё  worldдокумент%", "tokens": 7}
+{"text": "@«—world \r\n's0.5", "tokens": 9}
+{"text": ".\nworld»'re🙂?«", "tokens": 9}
+{"text": "123helloxЯx)%,) we", "tokens": 9}
+{"text": "苹果»", "tokens": 4}
+{"text": "?🙂苹果,_x/ё%)Москва", "tokens": 15}
+{"text": "»'re.苹果xмир«документ're%\r\nI", "tokens": 16}
+{"text": "  @%​4567苹果\r\n苹果документ,", "tokens": 16}
+{"text": "  %\n 's(\\​x!Москваx", "tokens": 13}
+{"text": "/\\ПриветМосква-Москва,we", "tokens": 15}
+{"text": ")", "tokens": 1}
+{"text": "🙂 45674567_123)", "tokens": 9}
+{"text": "%知识—", "tokens": 5}
+{"text": "%мир)?/Привет4567Iit's@\n", "tokens": 14}
+{"text": "—- ", "tokens": 3}
+{"text": "\\4567—!", "tokens": 5}
+{"text": "»Москваwe's)«", "tokens": 9}
+{"text": "— \nhello#苹果's4567,).'re", "tokens": 13}
+{"text": "\\", "tokens": 1}
+{"text": "xI«,'s​Привет", "tokens": 9}
+{"text": "Москва're苹果—.-0.5%(", "tokens": 14}
+{"text": "ё123!it's 123Москва., ", "tokens": 13}

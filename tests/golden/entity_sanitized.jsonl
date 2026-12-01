@@ -1,0 +1,300 @@
+{"text": "&#x41;&#x41;\u0007&#x41;", "final_space_pass": true, "out": "AAA"}
+{"text": "\u000b\u0007 ", "final_space_pass": false, "out": ""}
+{"text": "Москва&amp;", "final_space_pass": true, "out": "Москва&"}
+{"text": "￾\u001f&#x41;", "final_space_pass": false, "out": "A"}
+{"text": "\t &lt;￾", "final_space_pass": true, "out": "<"}
+{"text": "\f\t\f", "final_space_pass": false, "out": ""}
+{"text": "", "final_space_pass": true, "out": ""}
+{"text": "Москва&lt;&lt; &lt;", "final_space_pass": false, "out": "Москва<< <"}
+{"text": "\n\u0000&#0;\u0000", "final_space_pass": true, "out": "�"}
+{"text": "\t\u000b&lt;", "final_space_pass": false, "out": "<"}
+{"text": "\u0007 \u0007\u000bМосква", "final_space_pass": true, "out": "Москва"}
+{"text": "Москва", "final_space_pass": false, "out": "Москва"}
+{"text": "a  &lt;\f\u0007", "final_space_pass": true, "out": "a <"}
+{"text": "\u0000a\n\u0007a", "final_space_pass": false, "out": "a a"}
+{"text": "a&lt;&lt;\u001fa\u001f\f", "final_space_pass": true, "out": "a<<a"}
+{"text": "苹果￾￿&#0;", "final_space_pass": false, "out": "苹果�"}
+{"text": "&#x41;&#x41;\u0000", "final_space_pass": true, "out": "AA"}
+{"text": "&amp;a\f￾", "final_space_pass": false, "out": "&a"}
+{"text": " &lt;&lt;", "final_space_pass": true, "out": "<<"}
+{"text": "￿&#x41;&lt;a\u0007\n￾", "final_space_pass": false, "out": "A<a"}
+{"text": "&amp;a\t", "final_space_pass": true, "out": "&a"}
+{"text": "a ", "final_space_pass": false, "out": "a"}
+{"text": "\u001f\u0007\u000b&#x41;&lt;", "final_space_pass": true, "out": "A<"}
+{"text": "&#x41;", "final_space_pass": false, "out": "A"}
+{"text": "a￿&#0;苹果  a", "final_space_pass": true, "out": "a�苹果a"}
+{"text": "  ", "final_space_pass": false, "out": ""}
+{"text": "", "final_space_pass": true, "out": ""}
+{"text": "&lt;a￿ &#0;", "final_space_pass": false, "out": "<a �"}
+{"text": "&lt;\f&amp;", "final_space_pass": true, "out": "<&"}
+{"text": "￿ ￾￿\u000b", "final_space_pass": false, "out": ""}
+{"text": " 苹果\u001f\f&#0;￾", "final_space_pass": true, "out": "苹果�"}
+{"text": "\u0007Москва￿", "final_space_pass": false, "out": "Москва"}
+{"text": "&lt;a&#0;", "final_space_pass": true, "out": "<a�"}
+{"text": "￿&amp;Москва\u001f\u0000￾", "final_space_pass": false, "out": "&Москва"}
+{"text": " 苹果\u000b&#x41;", "final_space_pass": true, "out": "苹果A"}
+{"text": "\u0000￿￿\t", "final_space_pass": false, "out": ""}
+{"text": "a\u001f￿\f", "final_space_pass": true, "out": "a"}
+{"text": "&#0;\f&amp;", "final_space_pass": false, "out": "�&"}
+{"text": "\n\u001f", "final_space_pass": true, "out": ""}
+{"text": "\u0000", "final_space_pass": false, "out": ""}
+{"text": "\f\u0007Москваa", "final_space_pass": true, "out": "Москваa"}
+{"text": "&#0;￿\n\n\u001fМосква", "final_space_pass": false, "out": "� Москва"}
+{"text": "￾Москва&#x41;￾苹果￾ ", "final_space_pass": true, "out": "МоскваA苹果"}
+{"text": "&#x41;Москва", "final_space_pass": false, "out": "AМосква"}
+{"text": "\u001fМосква &#0;&lt;a", "final_space_pass": true, "out": "Москва �<a"}
+{"text": "\u0007", "final_space_pass": false, "out": ""}
+{"text": "&#0;\u001f", "final_space_pass": true, "out": "�"}
+{"text": "a&amp;￿", "final_space_pass": false, "out": "a&"}
+{"text": "\fa苹果", "final_space_pass": true, "out": "a苹果"}
+{"text": "aa&#0;\t\n&amp;", "final_space_pass": false, "out": "aa� &"}
+{"text": "￿ ￿", "final_space_pass": true, "out": ""}
+{"text": "&lt;", "final_space_pass": false, "out": "<"}
+{"text": "\f", "final_space_pass": true, "out": ""}
+{"text": "\u000b&#0;Москва&lt;苹果", "final_space_pass": false, "out": "�Москва<苹果"}
+{"text": "&amp;￿&lt;&#0;\u000b", "final_space_pass": true, "out": "&<�"}
+{"text": "a\u0007", "final_space_pass": false, "out": "a"}
+{"text": "\n ", "final_space_pass": true, "out": ""}
+{"text": "\u001f\u000b", "final_space_pass": false, "out": ""}
+{"text": "\t￾\u001fМосква\f￿￿", "final_space_pass": true, "out": "Москва"}
+{"text": "&#x41;a&lt;\u000b", "final_space_pass": false, "out": "Aa<"}
+{"text": " &#x41;&#x41;\u000b￾aМосква", "final_space_pass": true, "out": "AAaМосква"}
+{"text": "&amp;", "final_space_pass": false, "out": "&"}
+{"text": "Москва&lt;\u000bМосква", "final_space_pass": true, "out": "Москва<Москва"}
+{"text": "\f", "final_space_pass": false, "out": ""}
+{"text": "\u001fМосква ", "final_space_pass": true, "out": "Москва"}
+{"text": "a", "final_space_pass": false, "out": "a"}
+{"text": "\u001f\u0007&#x41;a\f￾", "final_space_pass": true, "out": "Aa"}
+{"text": "￿￿&#x41;苹果\u001f&#x41;", "final_space_pass": false, "out": "A苹果A"}
+{"text": "&amp;&#x41; 苹果￾\n", "final_space_pass": true, "out": "&A苹果"}
+{"text": "&lt;\u001f", "final_space_pass": false, "out": "<"}
+{"text": "&#x41;a苹果￾￿", "final_space_pass": true, "out": "Aa苹果"}
+{"text": "\n", "final_space_pass": false, "out": ""}
+{"text": "\t &amp;苹果\u001f&#x41;\u001f", "final_space_pass": true, "out": "&苹果A"}
+{"text": "&lt;a \u000b ￿", "final_space_pass": false, "out": "<a"}
+{"text": "&lt;&#x41;￾\u0007￾\u0007", "final_space_pass": true, "out": "<A"}
+{"text": "&#0;\t苹果", "final_space_pass": false, "out": "� 苹果"}
+{"text": "\ta&amp;", "final_space_pass": true, "out": "a&"}
+{"text": "&#x41;&#x41;\u001f￿", "final_space_pass": false, "out": "AA"}
+{"text": "", "final_space_pass": true, "out": ""}
+{"text": "&#x41;苹果  ", "final_space_pass": false, "out": "A苹果"}
+{"text": " ", "final_space_pass": true, "out": ""}
+{"text": "\f&amp;\nМосква", "final_space_pass": false, "out": "& Москва"}
+{"text": "a\u0000", "final_space_pass": true, "out": "a"}
+{"text": "\u001f\u0000", "final_space_pass": false, "out": ""}
+{"text": "\u0000\n&#x41;\n &lt;", "final_space_pass": true, "out": "A <"}
+{"text": "\u000b&#x41;\u001f&#x41;\u0007\u0007\u0007", "final_space_pass": false, "out": "AA"}
+{"text": "\f", "final_space_pass": true, "out": ""}
+{"text": "&lt;￿苹果&#0;", "final_space_pass": false, "out": "<苹果�"}
+{"text": "\u0007", "final_space_pass": true, "out": ""}
+{"text": "￿&#0;\n&#0;", "final_space_pass": false, "out": "� �"}
+{"text": " ", "final_space_pass": true, "out": ""}
+{"text": "&amp;\u0007\t&lt;\u000b\f&#x41;", "final_space_pass": false, "out": "& <A"}
+{"text": " ", "final_space_pass": true, "out": ""}
+{"text": "Москва\u000b", "final_space_pass": false, "out": "Москва"}
+{"text": "&lt;\t&#x41;&amp;&#x41;\n", "final_space_pass": true, "out": "< A&A"}
+{"text": "\u001f\f&lt;￾", "final_space_pass": false, "out": "<"}
+{"text": "\f&lt;\u0000", "final_space_pass": true, "out": "<"}
+{"text": "￿￿&#0;\u001f", "final_space_pass": false, "out": "�"}
+{"text": "￿\ta", "final_space_pass": true, "out": "a"}
+{"text": "\f  ￾苹果", "final_space_pass": false, "out": "苹果"}
+{"text": "\u0007\u001f", "final_space_pass": true, "out": ""}
+{"text": " \f&lt;", "final_space_pass": false, "out": "<"}
+{"text": "\nМосква\u0000 苹果", "final_space_pass": true, "out": "Москва 苹果"}
+{"text": "￾a", "final_space_pass": false, "out": "a"}
+{"text": "￿&#x41;&amp;a\u001f", "final_space_pass": true, "out": "A&a"}
+{"text": "￿\ta&#0;\u0007", "final_space_pass": false, "out": "a�"}
+{"text": "&amp;￾&lt; ", "final_space_pass": true, "out": "&<"}
+{"text": "\u001f&#x41;\f\f\u0000", "final_space_pass": false, "out": "A"}
+{"text": "苹果\u0007苹果￾&#x41;", "final_space_pass": true, "out": "苹果苹果A"}
+{"text": "\u0000&#x41;", "final_space_pass": false, "out": "A"}
+{"text": " &#0; &#0;\t苹果", "final_space_pass": true, "out": "� � 苹果"}
+{"text": "\f\t&amp; ", "final_space_pass": false, "out": "&"}
+{"text": "\n Москва", "final_space_pass": true, "out": "Москва"}
+{"text": "\u0000&#0;", "final_space_pass": false, "out": "�"}
+{"text": "&amp;\f&#0;\f\fМосква\t", "final_space_pass": true, "out": "&�Москва"}
+{"text": "&#x41;&lt; &#0; ", "final_space_pass": false, "out": "A< �"}
+{"text": "\u001f\t\u0000a&#0;", "final_space_pass": true, "out": "a�"}
+{"text": "&#x41;\t", "final_space_pass": false, "out": "A"}
+{"text": "\t\f&lt;", "final_space_pass": true, "out": "<"}
+{"text": "&lt;&lt;", "final_space_pass": false, "out": "<<"}
+{"text": "\n&#x41;\n\u001f\f", "final_space_pass": true, "out": "A"}
+{"text": "\u000b", "final_space_pass": false, "out": ""}
+{"text": "a&#0;", "final_space_pass": true, "out": "a�"}
+{"text": "￿&#0;\f￾", "final_space_pass": false, "out": "�"}
+{"text": "&#x41;苹果\f&amp;\n", "final_space_pass": true, "out": "A苹果&"}
+{"text": "￾\t\n", "final_space_pass": false, "out": ""}
+{"text": "￾\na￿\n\u0000", "final_space_pass": true, "out": "a"}
+{"text": "&lt; &amp;Москва ", "final_space_pass": false, "out": "< &Москва"}
+{"text": "\n\fМосква&lt;\t Москва", "final_space_pass": true, "out": "Москва< Москва"}
+{"text": "￿\nМосква&#0; &amp;", "final_space_pass": false, "out": "Москва� &"}
+{"text": "￿", "final_space_pass": true, "out": ""}
+{"text": "￿", "final_space_pass": false, "out": ""}
+{"text": "&lt;\f&amp;\u001f ", "final_space_pass": true, "out": "<&"}
+{"text": "&amp;", "final_space_pass": false, "out": "&"}
+{"text": "\f \f\u000b", "final_space_pass": true, "out": ""}
+{"text": "\u0007&amp;Москва\u0007a &#x41;", "final_space_pass": false, "out": "&Москваa A"}
+{"text": "aa\t\u0000Москва", "final_space_pass": true, "out": "aa Москва"}
+{"text": "￿", "final_space_pass": false, "out": ""}
+{"text": "￾&#0;&#x41;\u001f苹果\u0007", "final_space_pass": true, "out": "�A苹果"}
+{"text": "\u001f", "final_space_pass": false, "out": ""}
+{"text": " &#x41;\u0000\n", "final_space_pass": true, "out": "A"}
+{"text": "&#0;", "final_space_pass": false, "out": "�"}
+{"text": "￿\u000b\u001f\f", "final_space_pass": true, "out": ""}
+{"text": "￾", "final_space_pass": false, "out": ""}
+{"text": "\n&lt;&amp;\u001f", "final_space_pass": true, "out": "<&"}
+{"text": "&#x41; ", "final_space_pass": false, "out": "A"}
+{"text": "￾\tМосква\f", "final_space_pass": true, "out": "Москва"}
+{"text": "\f\t\u0000\u0000", "final_space_pass": false, "out": ""}
+{"text": "Москва&#0;￾a\u0000 ", "final_space_pass": true, "out": "Москва�a"}
+{"text": "  \u0007\u001fa\u0007￿", "final_space_pass": false, "out": "a"}
+{"text": "\u000b&#0;￾&lt;a", "final_space_pass": true, "out": "�<a"}
+{"text": "&lt;", "final_space_pass": false, "out": "<"}
+{"text": "￾\f\n", "final_space_pass": true, "out": ""}
+{"text": "\t", "final_space_pass": false, "out": ""}
+{"text": "&amp;\u0007&lt;&amp;￿\u000b", "final_space_pass": true, "out": "&<&"}
+{"text": "\u0007 ￾", "final_space_pass": false, "out": ""}
+{"text": "￿苹果￾", "final_space_pass": true, "out": "苹果"}
+{"text": "&#x41;aa\t\u000ba", "final_space_pass": false, "out": "Aaa a"}
+{"text": " ￿", "final_space_pass": true, "out": ""}
+{"text": "\u000b\naa \n", "final_space_pass": false, "out": "aa"}
+{"text": "￿&#x41;", "final_space_pass": true, "out": "A"}
+{"text": "  a\f", "final_space_pass": false, "out": "a"}
+{"text": "\u000b", "final_space_pass": true, "out": ""}
+{"text": "\n\f￿", "final_space_pass": false, "out": ""}
+{"text": "&lt;\f", "final_space_pass": true, "out": "<"}
+{"text": "a\u000b ", "final_space_pass": false, "out": "a"}
+{"text": "&amp;\u0000\u000b￾￿ ", "final_space_pass": true, "out": "&"}
+{"text": " ", "final_space_pass": false, "out": ""}
+{"text": "&#x41;", "final_space_pass": true, "out": "A"}
+{"text": "a", "final_space_pass": false, "out": "a"}
+{"text": "a\f\u0000 ￿\n", "final_space_pass": true, "out": "a"}
+{"text": "\u000b 苹果a￾￿￾", "final_space_pass": false, "out": "苹果a"}
+{"text": "\u000b  ", "final_space_pass": true, "out": ""}
+{"text": "&#x41;苹果\n", "final_space_pass": false, "out": "A苹果"}
+{"text": "苹果Москва&lt;\u001f&#x41;\u0000\f", "final_space_pass": true, "out": "苹果Москва<A"}
+{"text": "  Москва￾", "final_space_pass": false, "out": "Москва"}
+{"text": "a", "final_space_pass": true, "out": "a"}
+{"text": "￾", "final_space_pass": false, "out": ""}
+{"text": "\f", "final_space_pass": true, "out": ""}
+{"text": "&amp;&lt;\t\u000b\u0000￾", "final_space_pass": false, "out": "&<"}
+{"text": "\t\u0007苹果&amp;", "final_space_pass": true, "out": "苹果&"}
+{"text": "\u0000a\n&#x41;\t\u001f", "final_space_pass": false, "out": "a A"}
+{"text": "苹果a", "final_space_pass": true, "out": "苹果a"}
+{"text": "\u001f", "final_space_pass": false, "out": ""}
+{"text": "\u001f&lt;&amp; ", "final_space_pass": true, "out": "<&"}
+{"text": "\t苹果 ￿", "final_space_pass": false, "out": "苹果"}
+{"text": "&#0;&amp;\f苹果", "final_space_pass": true, "out": "�&苹果"}
+{"text": "&#0;a\u001f￾&#0;&#0;", "final_space_pass": false, "out": "�a��"}
+{"text": "￿\f\u001f\u001f\u000ba", "final_space_pass": true, "out": "a"}
+{"text": "Москва", "final_space_pass": false, "out": "Москва"}
+{"text": "￾苹果 &#x41;\u0000苹果\f", "final_space_pass": true, "out": "苹果A苹果"}
+{"text": "苹果", "final_space_pass": false, "out": "苹果"}
+{"text": " ", "final_space_pass": true, "out": ""}
+{"text": "\u000b\n&amp;", "final_space_pass": false, "out": "&"}
+{"text": "&#x41;\u000b&#x41;", "final_space_pass": true, "out": "AA"}
+{"text": "\n&lt;a", "final_space_pass": false, "out": "<a"}
+{"text": "  苹果&lt;苹果", "final_space_pass": true, "out": "苹果<苹果"}
+{"text": "\n\t&#x41;a", "final_space_pass": false, "out": "Aa"}
+{"text": "&#x41;&#x41;\u001f\u0000\fМосква", "final_space_pass": true, "out": "AAМосква"}
+{"text": "Москва\u001f МоскваМосква", "final_space_pass": false, "out": "Москва МоскваМосква"}
+{"text": "&lt;&#0;&#0;", "final_space_pass": true, "out": "<��"}
+{"text": "\f&#x41;\f&#x41;", "final_space_pass": false, "out": "AA"}
+{"text": "苹果&amp;\u000b\f苹果￿", "final_space_pass": true, "out": "苹果&苹果"}
+{"text": "&#0; ￿", "final_space_pass": false, "out": "�"}
+{"text": "\fМосква&amp;\u0007苹果\u0007￿", "final_space_pass": true, "out": "Москва&苹果"}
+{"text": "\t&amp;\f ￿&lt;&#0;", "final_space_pass": false, "out": "& <�"}
+{"text": "\u001f\u0000￾aa&lt;", "final_space_pass": true, "out": "aa<"}
+{"text": "\n", "final_space_pass": false, "out": ""}
+{"text": "&#x41;Москваa￾￾&amp;", "final_space_pass": true, "out": "AМоскваa&"}
+{"text": "\u0000\u0000\u0007\u000b\n", "final_space_pass": false, "out": ""}
+{"text": "\u000b\u0000Москва &#x41;", "final_space_pass": true, "out": "Москва A"}
+{"text": "&lt;a\u000b\u0000\u0000&amp;苹果", "final_space_pass": false, "out": "<a&苹果"}
+{"text": "&amp;\f\u001f&lt;&lt;", "final_space_pass": true, "out": "&<<"}
+{"text": "￾\t￿￿", "final_space_pass": false, "out": ""}
+{"text": "苹果\u000b￾\u0000 Москва", "final_space_pass": true, "out": "苹果 Москва"}
+{"text": "\u0000", "final_space_pass": false, "out": ""}
+{"text": "\nМосква\u0000\u0000\nМосква", "final_space_pass": true, "out": "Москва Москва"}
+{"text": "苹果", "final_space_pass": false, "out": "苹果"}
+{"text": "\t&amp;", "final_space_pass": true, "out": "&"}
+{"text": "&lt; \t\n", "final_space_pass": false, "out": "<"}
+{"text": "&#0;Москва￾", "final_space_pass": true, "out": "�Москва"}
+{"text": "\u0000 Москва&#0;￿", "final_space_pass": false, "out": "Москва�"}
+{"text": "&#0;\f\t\n", "final_space_pass": true, "out": "�"}
+{"text": "\u001f\u0007&lt;&lt;\f\u000b", "final_space_pass": false, "out": "<<"}
+{"text": "&#x41;", "final_space_pass": true, "out": "A"}
+{"text": "\u000b", "final_space_pass": false, "out": ""}
+{"text": "￿&lt;", "final_space_pass": true, "out": "<"}
+{"text": "\n\u0007苹果&#0;Москва&amp;", "final_space_pass": false, "out": "苹果�Москва&"}
+{"text": "￿苹果\u0000", "final_space_pass": true, "out": "苹果"}
+{"text": "\f\u001f", "final_space_pass": false, "out": ""}
+{"text": " \u000b￾\n", "final_space_pass": true, "out": ""}
+{"text": "\u001f￾苹果", "final_space_pass": false, "out": "苹果"}
+{"text": "", "final_space_pass": true, "out": ""}
+{"text": " ", "final_space_pass": false, "out": ""}
+{"text": "\t\u0007苹果￾", "final_space_pass": true, "out": "苹果"}
+{"text": "￾", "final_space_pass": false, "out": ""}
+{"text": "\u0000&#x41;\u0000 &#x41;", "final_space_pass": true, "out": "A A"}
+{"text": "\n&#0;&lt;", "final_space_pass": false, "out": "�<"}
+{"text": "a￿\u001f\u001f\nМосква", "final_space_pass": true, "out": "a Москва"}
+{"text": "\u000b  &lt;￾\f&#x41;", "final_space_pass": false, "out": "<A"}
+{"text": "Москва", "final_space_pass": true, "out": "Москва"}
+{"text": "\u0000苹果￾\f", "final_space_pass": false, "out": "苹果"}
+{"text": "\n&amp;", "final_space_pass": true, "out": "&"}
+{"text": "a &amp;\u000b", "final_space_pass": false, "out": "a &"}
+{"text": "\t  a&#0;", "final_space_pass": true, "out": "a�"}
+{"text": " \fМосква\u000b&#0;", "final_space_pass": false, "out": "Москва�"}
+{"text": " &#x41;", "final_space_pass": true, "out": "A"}
+{"text": "￾￾\n\u000b￾", "final_space_pass": false, "out": ""}
+{"text": "a  ￿\n", "final_space_pass": true, "out": "a"}
+{"text": "aa苹果￾苹果￾\u0000", "final_space_pass": false, "out": "aa苹果苹果"}
+{"text": "\u0007", "final_space_pass": true, "out": ""}
+{"text": " ￾", "final_space_pass": false, "out": ""}
+{"text": " ￿\t ", "final_space_pass": true, "out": ""}
+{"text": "￾&amp;&amp;", "final_space_pass": false, "out": "&&"}
+{"text": "\u0007￾\t\u001f \n ", "final_space_pass": true, "out": ""}
+{"text": "\u000b&#x41;\u000b", "final_space_pass": false, "out": "A"}
+{"text": "\n", "final_space_pass": true, "out": ""}
+{"text": "&lt;\u000b￾", "final_space_pass": false, "out": "<"}
+{"text": "&amp; &#0;&#0;\f", "final_space_pass": true, "out": "& ��"}
+{"text": "Москва", "final_space_pass": false, "out": "Москва"}
+{"text": "￾\u001f", "final_space_pass": true, "out": ""}
+{"text": "\f \u0007 ￿\t", "final_space_pass": false, "out": ""}
+{"text": " \u001f￿", "final_space_pass": true, "out": ""}
+{"text": "\u0000a\t￿&amp;", "final_space_pass": false, "out": "a &"}
+{"text": " \u001f\f", "final_space_pass": true, "out": ""}
+{"text": "&amp;\u000b苹果￿苹果￿", "final_space_pass": false, "out": "&苹果苹果"}
+{"text": "\u0007&#x41;￿￿\n\u001f", "final_space_pass": true, "out": "A"}
+{"text": "\na\n", "final_space_pass": false, "out": "a"}
+{"text": "\n\t\u0000Москва\u001f\f", "final_space_pass": true, "out": "Москва"}
+{"text": "&lt;\t￿&#0;", "final_space_pass": false, "out": "< �"}
+{"text": "￾\u0000\u0000", "final_space_pass": true, "out": ""}
+{"text": "苹果\u000b\f￿", "final_space_pass": false, "out": "苹果"}
+{"text": "\u001f苹果 \u0007 &#0; ", "final_space_pass": true, "out": "苹果 �"}
+{"text": "&#x41;\u0007\u000b&#x41;\n", "final_space_pass": false, "out": "AA"}
+{"text": "\ta\u0000&#0;", "final_space_pass": true, "out": "a�"}
+{"text": "\u0007&lt;", "final_space_pass": false, "out": "<"}
+{"text": "a \n&#x41;", "final_space_pass": true, "out": "a A"}
+{"text": " \u0000", "final_space_pass": false, "out": ""}
+{"text": "苹果\u0000\u0007", "final_space_pass": true, "out": "苹果"}
+{"text": "苹果 \u0000", "final_space_pass": false, "out": "苹果"}
+{"text": "&amp;\t&#0; \n\n&lt;", "final_space_pass": true, "out": "& � <"}
+{"text": "&#x41; \f&lt;", "final_space_pass": false, "out": "A <"}
+{"text": "&lt;a&lt;a\u001f", "final_space_pass": true, "out": "<a<a"}
+{"text": "Москва￿\n&#x41;&lt;Москва", "final_space_pass": false, "out": "Москва A<Москва"}
+{"text": "\fa", "final_space_pass": true, "out": "a"}
+{"text": "&lt;&#0;\u0000\f&#x41;", "final_space_pass": false, "out": "<�A"}
+{"text": "&lt;Москва", "final_space_pass": true, "out": "<Москва"}
+{"text": "&#x41;\n", "final_space_pass": false, "out": "A"}
+{"text": " 苹果\t", "final_space_pass": true, "out": "苹果"}
+{"text": "\u001fМосква", "final_space_pass": false, "out": "Москва"}
+{"text": "\u0000￾", "final_space_pass": true, "out": ""}
+{"text": "￾&#x41;\f苹果￾", "final_space_pass": false, "out": "A苹果"}
+{"text": "\u0000\f\u0007\n&#0;￿\f", "final_space_pass": true, "out": "�"}
+{"text": "\u000b&#0;\u0007&#0;&#x41;￾\u0000", "final_space_pass": false, "out": "��A"}
+{"text": "&amp;\u0007Москва￾苹果&#0;", "final_space_pass": true, "out": "&Москва苹果�"}
+{"text": "苹果￿&lt;", "final_space_pass": false, "out": "苹果<"}
+{"text": "&#0; ￾", "final_space_pass": true, "out": "�"}
+{"text": "\u000b\u0000￾", "final_space_pass": false, "out": ""}
+{"text": "\u0007", "final_space_pass": true, "out": ""}
+{"text": "\f\f  \t", "final_space_pass": false, "out": ""}

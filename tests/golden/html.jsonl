@@ -1,0 +1,337 @@
+{"text": "&raquo;&bogus;", "out": "»&bogus;"}
+{"text": "&;#&#;", "out": "&;#&#;"}
+{"text": "a&#1040;&lt;", "out": "aА<"}
+{"text": "&gt&not&#1114112;Москва&copy&#128;", "out": ">¬�Москва©€"}
+{"text": "&#x42;&copy&laquo;&apos;&COPY;Москва", "out": "B©«'©Москва"}
+{"text": "&#1;&#x20AC;苹果&amp", "out": "€苹果&"}
+{"text": "&amp;amp;", "out": "&amp;"}
+{"text": "&apos;&quota", "out": "'\"a"}
+{"text": "&#xD800;&laquo;", "out": "�«"}
+{"text": "&#128;&&gt&notit;&raquo;&#x42;", "out": "€&>¬it;»B"}
+{"text": "&#;&#;&lt;&copy&laquo;", "out": "&#;&#;<©«"}
+{"text": "&quot&notit;", "out": "\"¬it;"}
+{"text": "&apos;&#1;", "out": "'"}
+{"text": "&quot&#x;&amp;amp;&not&COPY;", "out": "\"&#x;&amp;¬©"}
+{"text": "&#x1F600;&not", "out": "😀¬"}
+{"text": "&", "out": "&"}
+{"text": "&lt&#1;&lt;&#x1F600;&notit;&#65;", "out": "<<😀¬it;A"}
+{"text": "&apos;&amp&amp&#x42;", "out": "'&&B"}
+{"text": "&#x;&lt;&gt&copy&;#&lt;", "out": "&#x;<>©&;#<"}
+{"text": "&#65;&#x20AC;&gt&not", "out": "A€>¬"}
+{"text": "&laquo;&#1114112;&#x;&#;", "out": "«�&#x;&#;"}
+{"text": "&laquo;&amp;&#xD800;&nbsp;", "out": "«&� "}
+{"text": "&#;&quot;&;#", "out": "&#;\"&;#"}
+{"text": "a&lt&lt;&#x1F600;&amp;amp;&#1040;", "out": "a<<😀&amp;А"}
+{"text": "&amp;&COPY;&;#&lt;&#x20AC;&amp;", "out": "&©&;#<€&"}
+{"text": "&#x20AC;&abcdefghijklmnopqrstuvwxyz0123456789;&#xD800; &#x42;", "out": "€&abcdefghijklmnopqrstuvwxyz0123456789;� B"}
+{"text": "&quot;", "out": "\""}
+{"text": "&#x20AC;&abcdefghijklmnopqrstuvwxyz0123456789;&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "€&abcdefghijklmnopqrstuvwxyz0123456789;&abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "&#1114112;&#x411;&gt&quot&nbsp;&notit;", "out": "�Б>\" ¬it;"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&#;&;#&raquo;&bogus;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;&#;&;#»&bogus;"}
+{"text": "&bogus;", "out": "&bogus;"}
+{"text": "&gtМосква&quot&#128;&amp;amp;", "out": ">Москва\"€&amp;"}
+{"text": "&&#1114112;&raquo;&#xD800;&amp", "out": "&�»�&"}
+{"text": "&amp;amp;&quot", "out": "&amp;\""}
+{"text": "&#1040;&lt;&copy&#x411;", "out": "А<©Б"}
+{"text": "&#1;&#x42;&#1;&#1;", "out": "B"}
+{"text": "&lt;&COPY;&#x;&apos;&amp;", "out": "<©&#x;'&"}
+{"text": "&", "out": "&"}
+{"text": "&#65;Москва", "out": "AМосква"}
+{"text": "&copy&#x42;&quot&#xD800;&nbsp;", "out": "©B\"� "}
+{"text": "&gt&&#x20AC; &COPY;&#128;", "out": ">&€ ©€"}
+{"text": " &quot;&copy&apos;&quot;&gt;", "out": " \"©'\">"}
+{"text": "&lt;&apos;&#65;&#1;", "out": "<'A"}
+{"text": "&#x20AC;&#x;", "out": "€&#x;"}
+{"text": "&#x;", "out": "&#x;"}
+{"text": "&gt&quot;&lt&apos; &#x;", "out": ">\"<' &#x;"}
+{"text": "&lt", "out": "<"}
+{"text": "&not&#xD800;&#x42;", "out": "¬�B"}
+{"text": "&bogus;&lt;", "out": "&bogus;<"}
+{"text": "&copy", "out": "©"}
+{"text": "&#;&COPY;&not", "out": "&#;©¬"}
+{"text": "&nbsp;&apos;&#128;&quot;&#;&#x42;", "out": " '€\"&#;B"}
+{"text": "&lt;&#xD800;", "out": "<�"}
+{"text": "&#;&#65;", "out": "&#;A"}
+{"text": "&amp&lt;&COPY;&not", "out": "&<©¬"}
+{"text": "&nota&#128;", "out": "¬a€"}
+{"text": "Москва", "out": "Москва"}
+{"text": "&#;&not&#128;&quot&apos;", "out": "&#;¬€\"'"}
+{"text": "&not&#128;&#xD800;&#x20AC;&lt", "out": "¬€�€<"}
+{"text": "&#1040;&;#", "out": "А&;#"}
+{"text": "&amp;amp;", "out": "&amp;"}
+{"text": "&gt;&bogus;&;#&amp;&;#", "out": ">&bogus;&;#&&;#"}
+{"text": "苹果&bogus;&apos;", "out": "苹果&bogus;'"}
+{"text": "&#;", "out": "&#;"}
+{"text": "&notit;&amp&ampa&#x;", "out": "¬it;&&a&#x;"}
+{"text": "a&not&abcdefghijklmnopqrstuvwxyz0123456789;&bogus;苹果&gt;", "out": "a¬&abcdefghijklmnopqrstuvwxyz0123456789;&bogus;苹果>"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&#xD800;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;�"}
+{"text": "&amp;amp;&#1114112; &amp;", "out": "&amp;� &"}
+{"text": "&#x1F600;&#x42;&notit;&amp;amp;", "out": "😀B¬it;&amp;"}
+{"text": "&#x1F600;&quot;Москва&#xD800;&#;", "out": "😀\"Москва�&#;"}
+{"text": "&notit; &#1040;&notit;苹果&notit;", "out": "¬it; А¬it;苹果¬it;"}
+{"text": "&COPY;&copy&lt&bogus;", "out": "©©<&bogus;"}
+{"text": "Москва&abcdefghijklmnopqrstuvwxyz0123456789;&bogus;&#x1F600;&;#", "out": "Москва&abcdefghijklmnopqrstuvwxyz0123456789;&bogus;😀&;#"}
+{"text": " &#x20AC;", "out": " €"}
+{"text": "&not&copyМосква&#1;", "out": "¬©Москва"}
+{"text": "&gt;", "out": ">"}
+{"text": "&gt;&#128;&Москва&#x1F600;", "out": ">€&Москва😀"}
+{"text": "&raquo;", "out": "»"}
+{"text": "&#x1F600;", "out": "😀"}
+{"text": "&COPY;&#65;&quot", "out": "©A\""}
+{"text": "&quot", "out": "\""}
+{"text": "&copy&#x20AC;&#1;&amp;amp;&lt;", "out": "©€&amp;<"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&gt&notit;&;#&apos;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;>¬it;&;#'"}
+{"text": " &quot;&#x20AC;&amp;amp;&#;", "out": " \"€&amp;&#;"}
+{"text": "&amp;amp;a&amp&#x;&#x;", "out": "&amp;a&&#x;&#x;"}
+{"text": "&#1114112;&#xD800;&#;&notit;&bogus;", "out": "��&#;¬it;&bogus;"}
+{"text": "&bogus;&amp;&raquo;", "out": "&bogus;&»"}
+{"text": "&#x20AC;", "out": "€"}
+{"text": "&#1;&#x411;", "out": "Б"}
+{"text": "&#x411;&#x;&#x42;&lt&#1;", "out": "Б&#x;B<"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&lt;&quot&#xD800;&#;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;<\"�&#;"}
+{"text": "&;#&gt;&gt&quot", "out": "&;#>>\""}
+{"text": "&#x20AC;Москва&quot;&#x411;&;#", "out": "€Москва\"Б&;#"}
+{"text": "&gt;&#x;&#65;&gt", "out": ">&#x;A>"}
+{"text": "&#x411;&quot;&#128;", "out": "Б\"€"}
+{"text": "&COPY;&gt;&#x20AC;&abcdefghijklmnopqrstuvwxyz0123456789;&#x411;&amp", "out": "©>€&abcdefghijklmnopqrstuvwxyz0123456789;Б&"}
+{"text": "&gt&#x1F600;&#x42;&amp", "out": ">😀B&"}
+{"text": "&gt;&#xD800;", "out": ">�"}
+{"text": "&gt&#65;", "out": ">A"}
+{"text": "&#xD800;a&#x;&bogus;&notit;苹果", "out": "�a&#x;&bogus;¬it;苹果"}
+{"text": "&#;", "out": "&#;"}
+{"text": "&#xD800;", "out": "�"}
+{"text": "&#65;a&amp;&copy", "out": "Aa&©"}
+{"text": "&&not&quot;", "out": "&¬\""}
+{"text": "&gt&quot;", "out": ">\""}
+{"text": "&#1040;", "out": "А"}
+{"text": "&#1114112;", "out": "�"}
+{"text": "&gt;&#x20AC;&lt", "out": ">€<"}
+{"text": "&amp;amp;", "out": "&amp;"}
+{"text": "&gt;", "out": ">"}
+{"text": "&#;&lt;苹果", "out": "&#;<苹果"}
+{"text": "&apos;&amp;&#x20AC;", "out": "'&€"}
+{"text": "&#xD800;&#x20AC;&nbsp;&gt;", "out": "�€ >"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "&lt&nbsp;&#65;", "out": "< A"}
+{"text": "&laquo;&#65;", "out": "«A"}
+{"text": "&gt&nbsp;&#x;", "out": "> &#x;"}
+{"text": "&#1;&amp;amp;&COPY;", "out": "&amp;©"}
+{"text": "&#1114112;&#1114112;&abcdefghijklmnopqrstuvwxyz0123456789;&amp;amp;&nbsp;&#x20AC;", "out": "��&abcdefghijklmnopqrstuvwxyz0123456789;&amp; €"}
+{"text": "&#65;&lt&not", "out": "A<¬"}
+{"text": "&raquo;&#x1F600;&#1114112;&#xD800;&gt;", "out": "»😀��>"}
+{"text": "&laquo;&#x;&raquo;&apos;苹果", "out": "«&#x;»'苹果"}
+{"text": "&nbsp;&bogus;", "out": " &bogus;"}
+{"text": "Москваa&nbsp;&nbsp;", "out": "Москваa  "}
+{"text": "&apos;&#1;&notМосква", "out": "'¬Москва"}
+{"text": "&COPY;Москва&#xD800;&#1;&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "©Москва�&abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "&amp;amp;&#1;&raquo;&amp;&#128;", "out": "&amp;»&€"}
+{"text": "&raquo;&gt;", "out": "»>"}
+{"text": "&not&#x; &amp&#x42;&apos;", "out": "¬&#x; &B'"}
+{"text": "&#x42;&ltМосква", "out": "B<Москва"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&amp;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;&"}
+{"text": "&amp;  Москва", "out": "&  Москва"}
+{"text": "&amp;a&gt;&nbsp;", "out": "&a> "}
+{"text": "a&#128;&#x411;&&#x411;", "out": "a€Б&Б"}
+{"text": "&#x20AC;Москва&#x20AC;", "out": "€Москва€"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&#x1F600; &amp;amp;МоскваМосква", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;😀 &amp;МоскваМосква"}
+{"text": "&laquo;&gt;&#x411;&#128;&amp;amp;", "out": "«>Б€&amp;"}
+{"text": "&#x411;&#1;&#65;&amp;amp;&lt;&#128;", "out": "БA&amp;<€"}
+{"text": "&#x411;&gt&#;", "out": "Б>&#;"}
+{"text": "&laquo;&amp;amp;", "out": "«&amp;"}
+{"text": "&#x411;&apos;&amp;", "out": "Б'&"}
+{"text": "&#1114112;&abcdefghijklmnopqrstuvwxyz0123456789;&gt;", "out": "�&abcdefghijklmnopqrstuvwxyz0123456789;>"}
+{"text": "&#x42;&lt&gt;", "out": "B<>"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&#1;&quot&abcdefghijklmnopqrstuvwxyz0123456789;&laquo;&lt", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;\"&abcdefghijklmnopqrstuvwxyz0123456789;«<"}
+{"text": "苹果", "out": "苹果"}
+{"text": "&#x42;&#65;&#x42;&raquo;", "out": "BAB»"}
+{"text": "&amp", "out": "&"}
+{"text": "&#xD800;&amp;&#x;&", "out": "�&&#x;&"}
+{"text": "&gt;&;#&#128; &bogus;&quot;", "out": ">&;#€ &bogus;\""}
+{"text": "&#x42;&a", "out": "B&a"}
+{"text": "&nbsp;&laquo;&amp;amp;&amp;", "out": " «&amp;&"}
+{"text": "&#1040;&amp;amp;&#1;&amp;amp;", "out": "А&amp;&amp;"}
+{"text": "&gt;&notit;&#128;", "out": ">¬it;€"}
+{"text": "&lt;&#xD800;&#x411;&gt&;#&nbsp;", "out": "<�Б>&;# "}
+{"text": "&amp;a&bogus;a&#65;&#1114112;", "out": "&a&bogus;aA�"}
+{"text": "&#x;", "out": "&#x;"}
+{"text": "&apos;&gt&&laquo;&apos;&COPY;", "out": "'>&«'©"}
+{"text": "&raquo;&notit;&#128;", "out": "»¬it;€"}
+{"text": "&#;&quot;&gt;", "out": "&#;\">"}
+{"text": "&copy&#xD800;", "out": "©�"}
+{"text": "&ampМосква ", "out": "&Москва "}
+{"text": "&amp&#1; &laquo;", "out": "& «"}
+{"text": "&raquo;&#1114112;&&raquo;&#x411;&#x20AC;", "out": "»�&»Б€"}
+{"text": "&COPY;&ampa&#x20AC;", "out": "©&a€"}
+{"text": "&quot&gt;&#xD800;&laquo;&;#&raquo;", "out": "\">�«&;#»"}
+{"text": "&#1;&lt;&nbsp;&COPY;a", "out": "< ©a"}
+{"text": "&#;&gt;", "out": "&#;>"}
+{"text": "&;#Москва&#1;&not", "out": "&;#Москва¬"}
+{"text": "苹果", "out": "苹果"}
+{"text": "&#128;苹果&not&#;&amp;", "out": "€苹果¬&#;&"}
+{"text": "&bogus;&#x;&copy&#x411;", "out": "&bogus;&#x;©Б"}
+{"text": "&amp;amp;&#1;&#1040;&#1040;", "out": "&amp;АА"}
+{"text": "&#1;&#1040;&#128;&amp", "out": "А€&"}
+{"text": "Москва&gta&", "out": "Москва>a&"}
+{"text": " &lt&#;", "out": " <&#;"}
+{"text": "&laquo;&apos;", "out": "«'"}
+{"text": "&quot;&nbsp;", "out": "\" "}
+{"text": "&amp;&#x42;&laquo;", "out": "&B«"}
+{"text": "&#x20AC;&laquo;Москва&gt&#x411;&copy", "out": "€«Москва>Б©"}
+{"text": "&#128;&copy&#128;&#1040;&not", "out": "€©€А¬"}
+{"text": "&COPY;", "out": "©"}
+{"text": "苹果&quot&copy&amp", "out": "苹果\"©&"}
+{"text": "&#x42;", "out": "B"}
+{"text": "&copy&&#x411;&gt&COPY;&#x1F600;", "out": "©&Б>©😀"}
+{"text": " &quot;", "out": " \""}
+{"text": "&lt;苹果&amp;&lt;a", "out": "<苹果&<a"}
+{"text": "&#x20AC;&apos;&copy", "out": "€'©"}
+{"text": "&#x411;&amp;amp;&#x;&#x1F600;&not", "out": "Б&amp;&#x;😀¬"}
+{"text": "&laquo;&#xD800;&#x411;&#1;&bogus;&", "out": "«�Б&bogus;&"}
+{"text": " &#x;&lt&&COPY;a", "out": " &#x;<&©a"}
+{"text": "&lt;&abcdefghijklmnopqrstuvwxyz0123456789;&#x; &quot;", "out": "<&abcdefghijklmnopqrstuvwxyz0123456789;&#x; \""}
+{"text": "&bogus;&#1114112;Москва&lt&gt", "out": "&bogus;�Москва<>"}
+{"text": "&bogus;&#x1F600;&laquo;&amp&gt;&#1040;", "out": "&bogus;😀«&>А"}
+{"text": "&amp;amp;Москва&#xD800;&;#&bogus;", "out": "&amp;Москва�&;#&bogus;"}
+{"text": "&apos;&gt ", "out": "'> "}
+{"text": "&notit;Москва&;#&amp;&not", "out": "¬it;Москва&;#&¬"}
+{"text": "a&#1;&nbsp;&#x411;&raquo;&#x;", "out": "a Б»&#x;"}
+{"text": "&bogus;&notit;&not&#1040;", "out": "&bogus;¬it;¬А"}
+{"text": "&#;苹果", "out": "&#;苹果"}
+{"text": "&raquo;&COPY;&#1114112;", "out": "»©�"}
+{"text": "&copy", "out": "©"}
+{"text": "&quot;&laquo;&lt;&quot;&bogus;&copy", "out": "\"«<\"&bogus;©"}
+{"text": "&apos;&not", "out": "'¬"}
+{"text": "&;#&#x42;", "out": "&;#B"}
+{"text": "&amp;&#x20AC;", "out": "&€"}
+{"text": "&amp;&copy&;#&lt;", "out": "&©&;#<"}
+{"text": "&amp;amp;Москва&#1114112;&#65;&copy&copy", "out": "&amp;Москва�A©©"}
+{"text": "&bogus;", "out": "&bogus;"}
+{"text": "&quot", "out": "\""}
+{"text": "&#x20AC;&gt;&abcdefghijklmnopqrstuvwxyz0123456789;&#;&#;", "out": "€>&abcdefghijklmnopqrstuvwxyz0123456789;&#;&#;"}
+{"text": "&gt&abcdefghijklmnopqrstuvwxyz0123456789;&#128;&apos;&#1040;&COPY;", "out": ">&abcdefghijklmnopqrstuvwxyz0123456789;€'А©"}
+{"text": "&#1114112;&notit;&#xD800;Москваa&copy", "out": "�¬it;�Москваa©"}
+{"text": "苹果 a&amp;amp;", "out": "苹果 a&amp;"}
+{"text": "&apos;&COPY;&#x20AC;&amp;amp;Москва&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "'©€&amp;Москва&abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "&laquo;&#1;&&&#128;", "out": "«&&€"}
+{"text": "&;#&not&#x42;&notit;&#x1F600;", "out": "&;#¬B¬it;😀"}
+{"text": "&copy&#128;&#1;&quot", "out": "©€\""}
+{"text": "&notit;", "out": "¬it;"}
+{"text": "&#65;&laquo;", "out": "A«"}
+{"text": "&quot&amp&#x20AC;&#x;&laquo;&laquo;", "out": "\"&€&#x;««"}
+{"text": "&;#&nbsp;", "out": "&;# "}
+{"text": "&bogus;&not", "out": "&bogus;¬"}
+{"text": "&#x42;&nbsp;&lt&&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "B <&&abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "&quot&quot;", "out": "\"\""}
+{"text": "&gt&quot;", "out": ">\""}
+{"text": "&#x;&#x;&gt&#;&&#128;", "out": "&#x;&#x;>&#;&€"}
+{"text": "&#x20AC;&laquo;", "out": "€«"}
+{"text": "&amp;amp;&quot&#x42;&copy&apos;&#1040;", "out": "&amp;\"B©'А"}
+{"text": "&raquo;&raquo; &apos;", "out": "»» '"}
+{"text": "&COPY;", "out": "©"}
+{"text": "&laquo;&amp;amp; &amp", "out": "«&amp; &"}
+{"text": "苹果&;#&#x411;&&copy&raquo;", "out": "苹果&;#Б&©»"}
+{"text": "&amp&#x;&;#", "out": "&&#x;&;#"}
+{"text": "&not", "out": "¬"}
+{"text": "&gt&gt&#1040;&copy", "out": ">>А©"}
+{"text": "&laquo;&bogus;", "out": "«&bogus;"}
+{"text": "&lt&#x;", "out": "<&#x;"}
+{"text": "&bogus;&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "&bogus;&abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "&bogus;&not&#x411;&amp&;#&not", "out": "&bogus;¬Б&&;#¬"}
+{"text": "&laquo;a", "out": "«a"}
+{"text": "&#1040;&copy&bogus;&#65;&lt", "out": "А©&bogus;A<"}
+{"text": "&#1114112;&#x20AC;", "out": "�€"}
+{"text": "&quot;&#x20AC;&#xD800;&quot", "out": "\"€�\""}
+{"text": "&#x20AC;&;#&#1040;&amp;&copya", "out": "€&;#А&©a"}
+{"text": "&#x20AC;&#65;&raquo;&", "out": "€A»&"}
+{"text": "&#;&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "&#;&abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "&#x411;&gt&amp;&#x42;&copy", "out": "Б>&B©"}
+{"text": "&gt;&copy&#x1F600;", "out": ">©😀"}
+{"text": "&notit;&#xD800;&raquo;&laquo;&COPY;", "out": "¬it;�»«©"}
+{"text": "&amp;amp;", "out": "&amp;"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&raquo;a&#1040;&#65;&lt;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;»aАA<"}
+{"text": "&#x411;&bogus;", "out": "Б&bogus;"}
+{"text": "&;#&#x;&gt;&lt;&&gt", "out": "&;#&#x;><&>"}
+{"text": "&amp;&#x20AC;&amp", "out": "&€&"}
+{"text": "&copy&bogus;&abcdefghijklmnopqrstuvwxyz0123456789;&quot", "out": "©&bogus;&abcdefghijklmnopqrstuvwxyz0123456789;\""}
+{"text": "&#65;苹果&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "A苹果&abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "a", "out": "a"}
+{"text": "&#x1F600;", "out": "😀"}
+{"text": "&#1114112;", "out": "�"}
+{"text": "&lt;&#x20AC;&#x;&#x;&amp;", "out": "<€&#x;&#x;&"}
+{"text": "&#;&gt&lt&laquo;&lt&#x20AC;", "out": "&#;><«<€"}
+{"text": "&#1114112;&gt &COPY;&#;Москва", "out": "�> ©&#;Москва"}
+{"text": "&amp;amp;&#;&copy", "out": "&amp;&#;©"}
+{"text": "&nbsp;&COPY;苹果&#1040;&#x411;&bogus;", "out": " ©苹果АБ&bogus;"}
+{"text": "&quot&nbsp;&#xD800;&#65;&notit;", "out": "\" �A¬it;"}
+{"text": "&#128;&quot;苹果&lt", "out": "€\"苹果<"}
+{"text": "&copy苹果&abcdefghijklmnopqrstuvwxyz0123456789;&amp;&amp;amp;", "out": "©苹果&abcdefghijklmnopqrstuvwxyz0123456789;&&amp;"}
+{"text": "&quot;&laquo;&amp&#1;&#x;", "out": "\"«&&#x;"}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;&#x20AC;&#x1F600;&raquo;&amp&#128;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;€😀»&€"}
+{"text": " &#x1F600;&raquo;", "out": " 😀»"}
+{"text": "&#1114112;&#1040;&bogus;&not&#xD800;&#x42;", "out": "�А&bogus;¬�B"}
+{"text": "&COPY;&ampa", "out": "©&a"}
+{"text": "&#65;&laquo;", "out": "A«"}
+{"text": "&raquo;&#x20AC;&notit;", "out": "»€¬it;"}
+{"text": "a&&#x20AC;", "out": "a&€"}
+{"text": "&amp;&#x411;", "out": "&Б"}
+{"text": "Москва&#x;&raquo;&COPY;", "out": "Москва&#x;»©"}
+{"text": "&not&#1040;&;#&not&#x20AC;", "out": "¬А&;#¬€"}
+{"text": " &;#", "out": " &;#"}
+{"text": "&lt;", "out": "<"}
+{"text": "&raquo;", "out": "»"}
+{"text": "&#1040;", "out": "А"}
+{"text": "&amp&bogus;", "out": "&&bogus;"}
+{"text": "&#1040;&;#&", "out": "А&;#&"}
+{"text": "&notit;&#1;苹果", "out": "¬it;苹果"}
+{"text": "&gt&amp;amp;&COPY; ", "out": ">&amp;© "}
+{"text": "&not", "out": "¬"}
+{"text": "&#1040;", "out": "А"}
+{"text": "&lt;", "out": "<"}
+{"text": "&lt&amp&quot;&#1040;", "out": "<&\"А"}
+{"text": "&laquo;&notit;&#x;&;#", "out": "«¬it;&#x;&;#"}
+{"text": "&raquo;", "out": "»"}
+{"text": "&#x;&amp&#x20AC;", "out": "&#x;&€"}
+{"text": "Москва&#x1F600;&nbsp;&#1114112;&", "out": "Москва😀 �&"}
+{"text": "&#x;&gt&nbsp;&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "&#x;> &abcdefghijklmnopqrstuvwxyz0123456789;"}
+{"text": "&#x;&COPY;&COPY;&#128;&copy&#128;", "out": "&#x;©©€©€"}
+{"text": "&#1114112;&nbsp;&quot;", "out": "� \""}
+{"text": "&&#1;&nota&raquo;&bogus;", "out": "&¬a»&bogus;"}
+{"text": "&raquo;&lt;&#x1F600;&not&laquo;", "out": "»<😀¬«"}
+{"text": " &amp&#x411;苹果&#x;&#128;", "out": " &Б苹果&#x;€"}
+{"text": "&amp;", "out": "&", "curated": true}
+{"text": "&amp", "out": "&", "curated": true}
+{"text": "&lt;", "out": "<", "curated": true}
+{"text": "&gt;", "out": ">", "curated": true}
+{"text": "&quot;", "out": "\"", "curated": true}
+{"text": "&apos;", "out": "'", "curated": true}
+{"text": "&nbsp;", "out": " ", "curated": true}
+{"text": "&laquo;", "out": "«", "curated": true}
+{"text": "&raquo;", "out": "»", "curated": true}
+{"text": "&notit;", "out": "¬it;", "curated": true}
+{"text": "&not", "out": "¬", "curated": true}
+{"text": "&copy", "out": "©", "curated": true}
+{"text": "&COPY;", "out": "©", "curated": true}
+{"text": "&#65;", "out": "A", "curated": true}
+{"text": "&#x42;", "out": "B", "curated": true}
+{"text": "&#1040;", "out": "А", "curated": true}
+{"text": "&#x411;", "out": "Б", "curated": true}
+{"text": "&#128;", "out": "€", "curated": true}
+{"text": "&#xD800;", "out": "�", "curated": true}
+{"text": "&#1114112;", "out": "�", "curated": true}
+{"text": "&#1;", "out": "", "curated": true}
+{"text": "&#;", "out": "&#;", "curated": true}
+{"text": "&#x;", "out": "&#x;", "curated": true}
+{"text": "&bogus;", "out": "&bogus;", "curated": true}
+{"text": "&amp;amp;", "out": "&amp;", "curated": true}
+{"text": "&abcdefghijklmnopqrstuvwxyz0123456789;", "out": "&abcdefghijklmnopqrstuvwxyz0123456789;", "curated": true}
+{"text": "&", "out": "&", "curated": true}
+{"text": "a", "out": "a", "curated": true}
+{"text": "Москва", "out": "Москва", "curated": true}
+{"text": "苹果", "out": "苹果", "curated": true}
+{"text": " ", "out": " ", "curated": true}
+{"text": "&;#", "out": "&;#", "curated": true}
+{"text": "&lt", "out": "<", "curated": true}
+{"text": "&gt", "out": ">", "curated": true}
+{"text": "&quot", "out": "\"", "curated": true}
+{"text": "&#x1F600;", "out": "😀", "curated": true}
+{"text": "&#x20AC;", "out": "€", "curated": true}

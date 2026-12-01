@@ -1,0 +1,1230 @@
+//! REST API over a registry of file-backed workspaces.
+//!
+//! Every data endpoint is namespaced by workspace:
+//! `/workspaces/{name}/index`, `/query`, `/records`, `/chunks/{id}`.
+//! `GET /` serves the bundled React WebUI (compatible endpoints in
+//! [`compat`]); `GET /simple` keeps the minimal dependency-free HTML page.
+//!
+//! The server holds one lock per open workspace, so unrelated workspaces can be
+//! queried concurrently. Names are validated by
+//! [`WorkspaceRegistry`](crate::store::WorkspaceRegistry) before any path is
+//! built.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderValue};
+use axum::response::{Html, IntoResponse};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
+use tower_http::cors::CorsLayer;
+use tower_http::limit::RequestBodyLimitLayer;
+
+use crate::bm25::Analyzer;
+use crate::context::{build_context, ContextOptions};
+use crate::edition::{Date, DocumentMeta};
+use crate::error::Error;
+use crate::json::tokenizer_for;
+use crate::llm::ChatClient;
+use crate::retrieval::select::ChunkPick;
+use crate::retrieval::{RetrievalMode, RetrievalOptions, RetrievalQuery};
+use crate::store::records::{StoredChunk, StoredEntity, StoredRelation, VectorRecord};
+use crate::store::{
+    index_document, validate_name, IndexOptions, Snapshot, Workspace, WorkspaceInfo,
+    WorkspaceRegistry, WorkspaceSummary,
+};
+
+const UI: &str = include_str!("api/ui.html");
+
+mod auth;
+mod cache;
+mod compat;
+mod error;
+mod jobs;
+mod webui;
+
+use cache::{SnapshotCache, VisibleCache, WorkspaceHandle};
+pub(crate) use error::ApiError;
+pub(crate) use jobs::PipelineSnapshot;
+
+/// Read the optional server token from `RUSTRAG_API_TOKEN` or
+/// `RUSTRAG_API_TOKEN_FILE` (first non-empty line).
+///
+/// The value is meant for [`AppState::with_api_token`]; it is never logged.
+/// An empty variable disables authentication.
+///
+/// # Errors
+///
+/// An unreadable token file or a file without a non-empty line.
+pub fn token_from_env() -> crate::Result<Option<String>> {
+    auth::token_from_env()
+}
+
+/// Shared server state.
+#[derive(Clone)]
+pub struct AppState {
+    /// Named workspace registry.
+    pub registry: Arc<WorkspaceRegistry>,
+    /// Analyzer used for indexing and BM25 queries.
+    pub analyzer: Arc<Analyzer>,
+    /// Workspace exposed through the compatible WebUI endpoints.
+    pub(crate) default_workspace: Option<String>,
+    /// Optional LLM provider for extraction and generated answers.
+    pub(crate) llm: Option<Arc<ChatClient>>,
+    /// Optional second provider used as the citation judge, with `llm` as its
+    /// fallback. `None` judges with `llm`.
+    pub(crate) judge: Option<Arc<ChatClient>>,
+    /// Simultaneous provider requests used by the bundled WebUI and scoped API.
+    pub(crate) llm_concurrency: usize,
+    /// Run the second (gleaning) extraction pass.
+    pub(crate) gleaning: bool,
+    /// Date-filtered read-only views reused across queries.
+    pub(crate) visible: Arc<VisibleCache>,
+    /// Retrieval snapshots reused across queries on one date.
+    pub(crate) snapshots: Arc<SnapshotCache>,
+    /// Background indexing queue and its counters.
+    pub(crate) pipeline: Arc<jobs::PipelineQueue>,
+    /// Optional DOCX/PDF parser configuration.
+    pub(crate) parser: Arc<crate::parse::ParserConfig>,
+    /// Optional chunk reranker.
+    pub(crate) reranker: Option<Arc<crate::rerank::Reranker>>,
+    /// Optional embedding provider; `None` keeps the local hash embedder.
+    pub(crate) embedder: Option<Arc<crate::embed::EmbeddingClient>>,
+    /// Optional vision model for image descriptions.
+    pub(crate) vlm: Option<Arc<crate::vlm::VisionClient>>,
+    /// Optional bearer token guarding the data endpoints.
+    pub(crate) auth: Option<Arc<auth::AuthConfig>>,
+    /// Workspaces whose interrupted statuses were already repaired.
+    recovered: Arc<tokio::sync::Mutex<HashSet<String>>>,
+    handles: Arc<RwLock<HashMap<String, Arc<WorkspaceHandle>>>>,
+}
+
+impl AppState {
+    /// Build state from a registry and an analyzer.
+    pub fn new(registry: WorkspaceRegistry, analyzer: Analyzer) -> Self {
+        Self {
+            registry: Arc::new(registry),
+            analyzer: Arc::new(analyzer),
+            default_workspace: None,
+            llm: None,
+            judge: None,
+            llm_concurrency: crate::pipeline::DEFAULT_LLM_CONCURRENCY,
+            gleaning: false,
+            visible: Arc::new(VisibleCache::new()),
+            snapshots: Arc::new(SnapshotCache::new()),
+            pipeline: Arc::new(jobs::PipelineQueue::new()),
+            parser: Arc::new(crate::parse::ParserConfig::default()),
+            reranker: None,
+            embedder: None,
+            vlm: None,
+            auth: None,
+            recovered: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
+            handles: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// Require a bearer token on the data endpoints.
+    ///
+    /// The token comes from `RUSTRAG_API_TOKEN` or `RUSTRAG_API_TOKEN_FILE` when the
+    /// server starts. A short token is refused; `None` keeps the server open.
+    /// `POST /login` exchanges it for a short-lived JWT, and the same token is
+    /// accepted directly as `Authorization: Bearer` / `X-API-Key`.
+    ///
+    /// # Errors
+    ///
+    /// A token shorter than 16 characters.
+    pub fn with_api_token(self, token: Option<String>) -> crate::Result<Self> {
+        match token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+        {
+            Some(token) => {
+                let config = auth::AuthConfig::new(token)?;
+                Ok(self.with_auth_config(config))
+            }
+            None => Ok(self),
+        }
+    }
+
+    fn with_auth_config(mut self, config: auth::AuthConfig) -> Self {
+        self.auth = Some(Arc::new(config));
+        self
+    }
+
+    /// Select the workspace used by the React WebUI compatibility endpoints.
+    pub fn with_default_workspace(mut self, name: impl Into<String>) -> Self {
+        self.default_workspace = Some(name.into());
+        self
+    }
+
+    /// Enable an OpenAI-compatible provider for extraction and answers.
+    pub fn with_llm(mut self, client: ChatClient) -> Self {
+        self.llm = Some(Arc::new(client));
+        self
+    }
+
+    /// Use a separate provider for the citation judge.
+    ///
+    /// The main `llm` becomes the fallback when the judge call fails. The
+    /// judge prompt and verdict contract are unchanged.
+    pub fn with_judge(mut self, client: ChatClient) -> Self {
+        self.judge = Some(Arc::new(client));
+        self
+    }
+
+    /// Provider that judges citations: the dedicated judge, else the main LLM.
+    pub(crate) fn factcheck_judge(&self) -> Option<&ChatClient> {
+        self.judge.as_deref().or(self.llm.as_deref())
+    }
+
+    /// Bound simultaneous provider requests for one document (`1..=32`).
+    pub fn with_llm_concurrency(mut self, concurrency: usize) -> Self {
+        self.llm_concurrency = concurrency.clamp(1, 32);
+        self
+    }
+
+    /// Attach the optional DOCX/PDF parser sidecar configuration.
+    pub fn with_parser(mut self, parser: crate::parse::ParserConfig) -> Self {
+        self.parser = Arc::new(parser);
+        self
+    }
+
+    /// Attach an optional chunk reranker.
+    pub fn with_reranker(mut self, reranker: crate::rerank::Reranker) -> Self {
+        self.reranker = Some(Arc::new(reranker));
+        self
+    }
+
+    /// Enable the second provider extraction pass.
+    pub fn with_gleaning(mut self, gleaning: bool) -> Self {
+        self.gleaning = gleaning;
+        self
+    }
+
+    /// Use a provider for ingestion and query embeddings.
+    pub fn with_embedder(mut self, embedder: crate::embed::EmbeddingClient) -> Self {
+        self.embedder = Some(Arc::new(embedder));
+        self
+    }
+
+    /// Attach an optional vision model for image descriptions.
+    pub fn with_vlm(mut self, vlm: crate::vlm::VisionClient) -> Self {
+        self.vlm = Some(Arc::new(vlm));
+        self
+    }
+
+    async fn handle(&self, name: &str) -> Result<Arc<WorkspaceHandle>, ApiError> {
+        validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
+        if let Some(handle) = self.handles.read().await.get(name).cloned() {
+            return Ok(handle);
+        }
+        let workspace = self
+            .registry
+            .open(name)
+            .map_err(|_| ApiError::not_found(format!("workspace not found: {name}")))?;
+        let handle = Arc::new(WorkspaceHandle::new(
+            name.to_string(),
+            workspace,
+            self.visible.clone(),
+            self.snapshots.clone(),
+        ));
+        self.handles
+            .write()
+            .await
+            .insert(name.to_string(), handle.clone());
+        Ok(handle)
+    }
+
+    /// Cached read-only view of a PostgreSQL workspace on `as_of`.
+    ///
+    /// A file registry never calls this: its normal workspace is already cached
+    /// and the date filter has no index to use. Invalidation happens in
+    /// [`WorkspaceHandle::write`], so every in-process write drops all dates of
+    /// that workspace.
+    pub(crate) fn visible_view(&self, name: &str, as_of: Date) -> Result<Arc<Workspace>, ApiError> {
+        validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
+        let epoch = self.visible.epoch();
+        if let Some(view) = self.visible.get(name, as_of) {
+            return Ok(view);
+        }
+        let view = Arc::new(
+            self.registry
+                .open_visible(name, as_of)
+                .map_err(ApiError::from)?,
+        );
+        // Skip the cache when a save committed while the view was loading: its
+        // snapshot may predate that save.
+        self.visible
+            .insert_if_unchanged(name.to_string(), as_of, view.clone(), epoch);
+        Ok(view)
+    }
+
+    /// Cached retrieval snapshot for `(workspace, date, threshold)`.
+    ///
+    /// Building a snapshot clones every visible record and rebuilds the graph
+    /// and vector indexes, so repeated queries on one date reuse it. The write
+    /// guard drops all snapshots of the workspace, and the epoch refuses a
+    /// snapshot built while a save was committing.
+    pub(crate) fn snapshot(
+        &self,
+        name: &str,
+        date: Date,
+        threshold: f32,
+        workspace: &Workspace,
+    ) -> Arc<Snapshot> {
+        self.snapshots.get_or_build(name, date, threshold, || {
+            workspace.snapshot(date, threshold)
+        })
+    }
+
+    /// Start the background worker if it is not running.
+    ///
+    /// Called by the first enqueue and by [`serve`]; a test that builds the
+    /// router directly gets a worker on its first document.
+    pub(crate) fn ensure_worker(&self) {
+        let state = self.clone();
+        self.pipeline.start(move |receiver| {
+            tokio::spawn(jobs::run(state, receiver));
+        });
+    }
+
+    /// Mark interrupted `processing`/`analyzing` rows of one workspace failed.
+    ///
+    /// Runs once per workspace per process. It is invoked before the first
+    /// enqueue (where the new rows do not exist yet) and at server start, so a
+    /// status read never repairs a job that is legitimately running.
+    pub(crate) async fn recover_workspace(&self, name: &str) -> Result<(), ApiError> {
+        let handle = self.handle(name).await?;
+        {
+            let mut recovered = self.recovered.lock().await;
+            if !recovered.insert(name.to_string()) {
+                return Ok(());
+            }
+        }
+        let mut workspace = handle.status_write().await;
+        if workspace.recover_stuck_statuses() > 0 {
+            workspace.persist_statuses()?;
+        }
+        Ok(())
+    }
+
+    /// Repair the default workspace at server start.
+    pub(crate) async fn recover_default(&self) {
+        if let Some(name) = self.default_workspace.clone() {
+            if self.recover_workspace(&name).await.is_err() {
+                eprintln!("rustrag: cannot recover document statuses of {name}");
+            }
+        }
+    }
+
+    /// Current background-pipeline counters.
+    pub(crate) fn pipeline_snapshot(&self) -> PipelineSnapshot {
+        self.pipeline.snapshot()
+    }
+
+    /// Read a cached LLM answer for one workspace.
+    pub(crate) async fn llm_cache_get(
+        &self,
+        name: &str,
+        key: &str,
+    ) -> Result<Option<String>, ApiError> {
+        let handle = self.handle(name).await?;
+        let workspace = handle.read().await;
+        Ok(workspace.llm_cache_get(key).map(str::to_string))
+    }
+
+    /// Store an LLM answer in the workspace cache.
+    pub(crate) async fn llm_cache_put(
+        &self,
+        name: &str,
+        key: String,
+        response: String,
+    ) -> Result<(), ApiError> {
+        let handle = self.handle(name).await?;
+        let mut workspace = handle.status_write().await;
+        workspace.llm_cache_put(key, response);
+        workspace.persist_llm_cache()?;
+        Ok(())
+    }
+}
+
+/// Build the router for `state`.
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .merge(webui::router())
+        .merge(compat::router())
+        .route("/workspaces", get(list_workspaces))
+        .route(
+            "/workspaces/{name}",
+            get(workspace_info).post(create_workspace),
+        )
+        .route("/workspaces/{name}/index", post(index))
+        .route("/workspaces/{name}/records", post(records))
+        .route("/workspaces/{name}/query", post(query))
+        .route("/workspaces/{name}/chunks/{id}", get(chunk))
+        .route("/workspaces/{name}/assets", get(list_assets))
+        .route("/workspaces/{name}/assets/{id}", get(asset_content))
+        .layer(RequestBodyLimitLayer::new(64 * 1024 * 1024))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_token,
+        ))
+        .layer(CorsLayer::permissive())
+        .with_state(state)
+}
+
+/// Serve the API on `address` until the process stops.
+///
+/// # Errors
+///
+/// Binding or server failures.
+pub async fn serve(state: AppState, address: &str) -> crate::Result<()> {
+    state.ensure_worker();
+    state.recover_default().await;
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    axum::serve(listener, router(state))
+        .await
+        .map_err(|error| Error::Message(format!("server error: {error}")))
+}
+
+async fn ui() -> Html<&'static str> {
+    Html(UI)
+}
+
+async fn list_workspaces(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WorkspaceSummary>>, ApiError> {
+    Ok(Json(state.registry.list()?))
+}
+
+async fn create_workspace(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<WorkspaceInfo>, ApiError> {
+    let workspace = state.registry.create(&name)?;
+    let info = workspace.info();
+    state.visible.invalidate(&name);
+    let handle = Arc::new(WorkspaceHandle::new(
+        name.clone(),
+        workspace,
+        state.visible.clone(),
+        state.snapshots.clone(),
+    ));
+    state.handles.write().await.insert(name, handle);
+    Ok(Json(info))
+}
+
+#[derive(Serialize)]
+struct InfoResponse {
+    name: String,
+    documents: usize,
+    chunks: usize,
+    entities: usize,
+    relations: usize,
+    vectors: usize,
+    earliest: Option<String>,
+    latest: Option<String>,
+}
+
+async fn workspace_info(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<InfoResponse>, ApiError> {
+    validate_name(&name).map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let info = match state.registry.info(&name) {
+        Ok(info) => info,
+        Err(error) => {
+            return Err(
+                if state.registry.names()?.iter().any(|known| known == &name) {
+                    ApiError::from(error)
+                } else {
+                    ApiError::not_found(format!("workspace not found: {name}"))
+                },
+            )
+        }
+    };
+    Ok(Json(InfoResponse {
+        name,
+        documents: info.documents,
+        chunks: info.chunks,
+        entities: info.entities,
+        relations: info.relations,
+        vectors: info.vectors,
+        earliest: info.earliest.map(|date| date.to_string()),
+        latest: info.latest.map(|date| date.to_string()),
+    }))
+}
+
+#[derive(Deserialize)]
+struct IndexRequest {
+    source: String,
+    text: String,
+    #[serde(default)]
+    metadata: DocumentMeta,
+    #[serde(default)]
+    strategy: Option<String>,
+    size: Option<i64>,
+    overlap: Option<i64>,
+    profile: Option<String>,
+    cascade: Option<String>,
+    /// Run rule-based extraction and local embeddings after chunking.
+    #[serde(default)]
+    pipeline: Option<bool>,
+    /// Embedding dimension for the local pipeline (default 256).
+    #[serde(default)]
+    embed_dim: Option<usize>,
+    /// Use the configured LLM for extraction instead of the rule extractor.
+    #[serde(default)]
+    llm: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct IndexResponse {
+    chunks: usize,
+    documents: usize,
+    total_chunks: usize,
+    entities: usize,
+    relations: usize,
+    vectors: usize,
+}
+
+/// Refuse local/hash vectors when the workspace was built by a provider.
+fn ensure_local_workspace(workspace: &Workspace) -> Result<(), ApiError> {
+    if workspace
+        .pipeline_config()
+        .and_then(|config| config.embedding_binding)
+        .is_some()
+    {
+        return Err(ApiError::bad_request(
+            "workspace uses provider embeddings; configure the server embedding provider \
+             (--embedding-url/--embedding-model) or use /documents/* so the vectors match",
+        ));
+    }
+    Ok(())
+}
+
+async fn index(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(request): Json<IndexRequest>,
+) -> Result<Json<IndexResponse>, ApiError> {
+    let handle = state.handle(&name).await?;
+    let options = IndexOptions {
+        strategy: request.strategy.unwrap_or_else(|| "r".into()),
+        size: request.size.unwrap_or(1200),
+        overlap: request.overlap.unwrap_or(100),
+        profile: request.profile.unwrap_or_else(|| "ru".into()),
+        cascade: request.cascade.unwrap_or_else(|| "ru".into()),
+        code: request.metadata.code.clone(),
+    };
+    let base_config = crate::pipeline::PipelineConfig::new(true, request.embed_dim.unwrap_or(256))
+        .with_llm_concurrency(state.llm_concurrency)
+        .with_gleaning(state.gleaning);
+    let chunks = if let Some(embedder) = &state.embedder {
+        let binding = format!(
+            "{}:{}",
+            embedder.config().kind.as_str(),
+            embedder.config().model
+        );
+        let (existing_dimension, existing_binding) = {
+            let workspace = handle.read().await;
+            (
+                workspace.embedding_dimensions(),
+                workspace
+                    .pipeline_config()
+                    .and_then(|config| config.embedding_binding),
+            )
+        };
+        if let Some(existing) = existing_binding {
+            if existing != binding {
+                return Err(ApiError::bad_request(format!(
+                    "workspace vectors were produced by {existing}, not {binding}; \
+                     re-index it or point the provider at the same model"
+                )));
+            }
+        } else if existing_dimension.is_some() {
+            return Err(ApiError::bad_request(
+                "workspace has local or migrated vectors; provider indexing needs an \
+                 empty workspace so the vector spaces are not mixed",
+            ));
+        }
+        // Provider calls run before the write lock.
+        let prepared = if request.llm.unwrap_or(false) {
+            let client = state
+                .llm
+                .as_ref()
+                .ok_or_else(|| ApiError::bad_request("LLM is not configured on this server"))?;
+            crate::pipeline::llm::prepare(
+                &request.text,
+                &request.source,
+                request.metadata,
+                &state.analyzer,
+                &options,
+                base_config.clone(),
+                client,
+            )
+            .await?
+        } else {
+            crate::pipeline::prepare_rules(
+                &request.text,
+                &request.source,
+                request.metadata,
+                &state.analyzer,
+                &options,
+                base_config,
+            )?
+        };
+        let vectors = crate::pipeline::embed_prepared(&prepared, embedder).await?;
+        let dimension = vectors
+            .first()
+            .map(|record| record.vector.len())
+            .filter(|dimension| *dimension > 0)
+            .ok_or_else(|| ApiError::bad_request("the embedding provider returned no vectors"))?;
+        if let Some(existing) = existing_dimension {
+            if existing != dimension {
+                return Err(ApiError::bad_request(format!(
+                    "workspace vectors have dimension {existing}, provider returned {dimension}; \
+                     use a new workspace or the same model"
+                )));
+            }
+        }
+        let config = crate::pipeline::PipelineConfig::new(true, dimension)
+            .with_llm_concurrency(state.llm_concurrency)
+            .with_gleaning(state.gleaning)
+            .with_embedding_binding(Some(binding));
+        let mut workspace = handle.write().await;
+        let report = crate::pipeline::llm::commit_with_vectors(
+            &mut workspace,
+            prepared,
+            &state.analyzer,
+            config,
+            Some(vectors),
+        )?;
+        workspace.save()?;
+        report.pipeline.chunks
+    } else if request.llm.unwrap_or(false) {
+        let client = state
+            .llm
+            .as_ref()
+            .ok_or_else(|| ApiError::bad_request("LLM is not configured on this server"))?;
+        // Provider calls run before the write lock is taken.
+        let prepared = crate::pipeline::llm::prepare(
+            &request.text,
+            &request.source,
+            request.metadata,
+            &state.analyzer,
+            &options,
+            base_config.clone(),
+            client,
+        )
+        .await?;
+        let mut workspace = handle.write().await;
+        ensure_local_workspace(&workspace)?;
+        let report =
+            crate::pipeline::llm::commit(&mut workspace, prepared, &state.analyzer, base_config)?;
+        workspace.save()?;
+        report.pipeline.chunks
+    } else {
+        let mut workspace = handle.write().await;
+        ensure_local_workspace(&workspace)?;
+        let chunks = if request.pipeline.unwrap_or(false) {
+            crate::pipeline::index_document(
+                &mut workspace,
+                &request.text,
+                &request.source,
+                request.metadata,
+                &state.analyzer,
+                &options,
+                base_config,
+            )?
+            .chunks
+        } else {
+            index_document(
+                &mut workspace,
+                &request.text,
+                &request.source,
+                request.metadata,
+                &state.analyzer,
+                &options,
+            )?
+        };
+        workspace.save()?;
+        chunks
+    };
+    let workspace = handle.read().await;
+    let info = workspace.info();
+    Ok(Json(IndexResponse {
+        chunks,
+        documents: info.documents,
+        total_chunks: info.chunks,
+        entities: info.entities,
+        relations: info.relations,
+        vectors: info.vectors,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct RecordsRequest {
+    #[serde(default)]
+    entities: Vec<StoredEntity>,
+    #[serde(default)]
+    relations: Vec<StoredRelation>,
+    #[serde(default)]
+    vectors: Vec<VectorRecord>,
+}
+
+#[derive(Serialize)]
+struct RecordsResponse {
+    entities: usize,
+    relations: usize,
+    vectors: usize,
+}
+
+async fn records(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(request): Json<RecordsRequest>,
+) -> Result<Json<RecordsResponse>, ApiError> {
+    let handle = state.handle(&name).await?;
+    let mut workspace = handle.write().await;
+    workspace.add_records(request.entities, request.relations, request.vectors)?;
+    workspace.save()?;
+    let info = workspace.info();
+    Ok(Json(RecordsResponse {
+        entities: info.entities,
+        relations: info.relations,
+        vectors: info.vectors,
+    }))
+}
+
+#[derive(Deserialize)]
+struct QueryRequest {
+    query: String,
+    #[serde(default)]
+    as_of: Option<String>,
+    #[serde(default)]
+    all_dates: bool,
+    #[serde(default)]
+    top_k: Option<usize>,
+    #[serde(default)]
+    mode: Option<String>,
+    #[serde(default)]
+    chunk_top_k: Option<usize>,
+    #[serde(default)]
+    related_chunk_number: Option<usize>,
+    #[serde(default)]
+    pick: Option<String>,
+    #[serde(default)]
+    low_keywords: Option<String>,
+    #[serde(default)]
+    high_keywords: Option<String>,
+    #[serde(default)]
+    low_vector: Option<Vec<f32>>,
+    #[serde(default)]
+    high_vector: Option<Vec<f32>>,
+    #[serde(default)]
+    query_vector: Option<Vec<f32>>,
+    /// Embed the query with the workspace's local embedder when no vectors are supplied.
+    #[serde(default)]
+    use_local_embedder: bool,
+    #[serde(default)]
+    threshold: Option<f32>,
+    #[serde(default)]
+    include_context: bool,
+    #[serde(default)]
+    max_total_tokens: Option<usize>,
+    #[serde(default)]
+    reserved_tokens: Option<usize>,
+    #[serde(default)]
+    profile: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Bm25Row {
+    chunk_id: String,
+    document_id: String,
+    file_path: String,
+    score: f64,
+    valid_from: Option<String>,
+    valid_to: Option<String>,
+}
+
+#[derive(Serialize)]
+struct RetrievalEntity {
+    name: String,
+    rank: usize,
+}
+
+#[derive(Serialize)]
+struct RetrievalRelation {
+    src: String,
+    tgt: String,
+    rank: usize,
+    weight: f64,
+}
+
+#[derive(Serialize)]
+struct RetrievalChunk {
+    chunk_id: String,
+    source: String,
+    content: String,
+}
+
+#[derive(Serialize)]
+struct RetrievalResponse {
+    entities: Vec<RetrievalEntity>,
+    relations: Vec<RetrievalRelation>,
+    chunks: Vec<RetrievalChunk>,
+}
+
+#[derive(Serialize)]
+struct ContextChunkResponse {
+    chunk_id: String,
+    reference_id: String,
+}
+
+#[derive(Serialize)]
+struct ContextResponse {
+    text: String,
+    entities: usize,
+    relations: usize,
+    chunks: Vec<ContextChunkResponse>,
+    references: Vec<ReferenceResponse>,
+}
+
+#[derive(Serialize)]
+struct ReferenceResponse {
+    reference_id: String,
+    file_path: String,
+}
+
+#[derive(Serialize)]
+struct QueryResponse {
+    as_of: Option<String>,
+    bm25: Vec<Bm25Row>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retrieval: Option<RetrievalResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<ContextResponse>,
+}
+
+async fn query(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(request): Json<QueryRequest>,
+) -> Result<Json<QueryResponse>, ApiError> {
+    let as_of = if request.all_dates {
+        None
+    } else {
+        Some(match &request.as_of {
+            Some(value) => Date::parse(value).map_err(ApiError::from)?,
+            None => Date::today(),
+        })
+    };
+
+    // A provider embedding is a network call; do it before taking a workspace
+    // guard and fall back to BM25 if the provider is down.
+    let provider = if let Some(embedder) = &state.embedder {
+        let binding = format!(
+            "{}:{}",
+            embedder.config().kind.as_str(),
+            embedder.config().model
+        );
+        match embedder.embed(std::slice::from_ref(&request.query)).await {
+            Ok(mut vectors) => vectors
+                .pop()
+                .filter(|vector| !vector.is_empty())
+                .map(|vector| (vector, binding)),
+            Err(error) => {
+                eprintln!("rustrag: query embedding failed, using BM25 only: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let (provider_vector, provider_binding) = match provider {
+        Some((vector, binding)) => (Some(vector), Some(binding)),
+        None => (None, None),
+    };
+
+    // A PostgreSQL workspace is queried through the date-filtered view, so the
+    // whole edition history is not loaded for one date. Views are cached until
+    // the workspace is written. The cached full workspace stays the source for
+    // `all_dates` and for file-backed registries.
+    //
+    // The approximate path opens its own workspace per query: the candidate set
+    // depends on the query vector, so it cannot be served from a shared handle
+    // or from the retrieval snapshot cache.
+    if state.registry.ann_limit().is_some() {
+        let workspace = match (state.registry.is_postgres(), as_of) {
+            (true, Some(date)) => state.registry.open_ann_visible(&name, date)?,
+            _ => state.registry.open_ann(&name)?,
+        };
+        return Ok(Json(query_view(
+            &state,
+            &name,
+            &workspace,
+            &request,
+            as_of,
+            provider_vector.as_deref(),
+            provider_binding.as_deref(),
+        )?));
+    }
+
+    if let (true, Some(date)) = (state.registry.is_postgres(), as_of) {
+        let workspace = state.visible_view(&name, date)?;
+        return Ok(Json(query_view(
+            &state,
+            &name,
+            &workspace,
+            &request,
+            as_of,
+            provider_vector.as_deref(),
+            provider_binding.as_deref(),
+        )?));
+    }
+
+    let handle = state.handle(&name).await?;
+    let workspace = handle.read().await;
+    Ok(Json(query_view(
+        &state,
+        &name,
+        &workspace,
+        &request,
+        as_of,
+        provider_vector.as_deref(),
+        provider_binding.as_deref(),
+    )?))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn query_view(
+    state: &AppState,
+    name: &str,
+    workspace: &Workspace,
+    request: &QueryRequest,
+    as_of: Option<Date>,
+    provider_vector: Option<&[f32]>,
+    provider_binding: Option<&str>,
+) -> Result<QueryResponse, ApiError> {
+    let analysis = state.analyzer.analyze(&request.query, None);
+
+    let hits = if let Some(date) = as_of {
+        workspace.search_bm25(&analysis, request.top_k.unwrap_or(5), date)
+    } else {
+        let mut terms = analysis.body.clone();
+        terms.extend(analysis.keywords.clone());
+        workspace.search_terms_all_dates(&terms, request.top_k.unwrap_or(5))
+    };
+    let bm25 = hits
+        .into_iter()
+        .map(|hit| Bm25Row {
+            chunk_id: hit.chunk.id,
+            document_id: hit.chunk.document_id,
+            file_path: hit.chunk.file_path,
+            score: hit.score,
+            valid_from: hit.chunk.window.valid_from.map(|date| date.to_string()),
+            valid_to: hit.chunk.window.valid_to.map(|date| date.to_string()),
+        })
+        .collect();
+
+    let date = if request.all_dates {
+        Date::new(9999, 12, 31).map_err(ApiError::from)?
+    } else {
+        as_of.unwrap_or_else(Date::today)
+    };
+    let explicit_vectors = request.query_vector.is_some()
+        || request.low_vector.is_some()
+        || request.high_vector.is_some();
+    let workspace_binding = workspace
+        .pipeline_config()
+        .and_then(|config| config.embedding_binding);
+    let dimensions = workspace.embedding_dimensions();
+    let use_provider = provider_binding.is_some()
+        && workspace_binding.as_deref() == provider_binding
+        && provider_vector.is_some_and(|vector| Some(vector.len()) == dimensions);
+    let embedded = if explicit_vectors {
+        None
+    } else if use_provider {
+        provider_vector.map(<[f32]>::to_vec)
+    } else if workspace_binding.is_none() && request.use_local_embedder {
+        crate::pipeline::embed_query(workspace, &state.analyzer, &request.query)
+    } else {
+        None
+    };
+    let has_vectors = request.query_vector.is_some()
+        || request.low_vector.is_some()
+        || request.high_vector.is_some()
+        || embedded.is_some();
+    if !has_vectors {
+        return Ok(QueryResponse {
+            as_of: as_of.map(|date| date.to_string()),
+            bm25,
+            retrieval: None,
+            context: None,
+        });
+    }
+
+    let mode = match request.mode.as_deref() {
+        Some(value) => RetrievalMode::parse(value)
+            .ok_or_else(|| ApiError::bad_request(format!("unknown mode: {value}")))?,
+        None => RetrievalMode::Mix,
+    };
+    let pick = match request.pick.as_deref() {
+        Some(value) => ChunkPick::parse(value)
+            .ok_or_else(|| ApiError::bad_request(format!("unknown pick method: {value}")))?,
+        None => ChunkPick::Vector,
+    };
+    let options = RetrievalOptions {
+        mode,
+        top_k: request.top_k.unwrap_or(40),
+        chunk_top_k: request.chunk_top_k.unwrap_or(20),
+        related_chunk_number: request.related_chunk_number.unwrap_or(5),
+        pick,
+        ..Default::default()
+    };
+    let retrieval_query = RetrievalQuery {
+        low_keywords: request
+            .low_keywords
+            .clone()
+            .unwrap_or_else(|| request.query.clone()),
+        high_keywords: request.high_keywords.clone().unwrap_or_default(),
+        low_vector: request.low_vector.clone().or_else(|| embedded.clone()),
+        high_vector: request.high_vector.clone().or_else(|| embedded.clone()),
+        query_vector: request.query_vector.clone().or(embedded),
+    };
+    let threshold = request.threshold.unwrap_or(0.0);
+    let snapshot = match workspace.ann_limit() {
+        Some(limit) => {
+            let candidates = [
+                retrieval_query.low_vector.as_deref(),
+                retrieval_query.high_vector.as_deref(),
+                retrieval_query.query_vector.as_deref(),
+            ];
+            let candidates: Vec<&[f32]> = candidates.into_iter().flatten().collect();
+            Arc::new(
+                workspace
+                    .ann_snapshot(date, threshold, &candidates, limit)
+                    .map_err(ApiError::from)?,
+            )
+        }
+        None => state.snapshot(name, date, threshold, workspace),
+    };
+    let result = workspace.retrieve_snapshot(&snapshot, &options, &retrieval_query);
+    let retrieval = RetrievalResponse {
+        entities: result
+            .entities
+            .iter()
+            .map(|hit| RetrievalEntity {
+                name: hit.entity.name.clone(),
+                rank: hit.rank,
+            })
+            .collect(),
+        relations: result
+            .relations
+            .iter()
+            .map(|hit| RetrievalRelation {
+                src: hit.relation.src.clone(),
+                tgt: hit.relation.tgt.clone(),
+                rank: hit.rank,
+                weight: hit.weight(),
+            })
+            .collect(),
+        chunks: result
+            .chunks
+            .iter()
+            .map(|item| RetrievalChunk {
+                chunk_id: item.chunk.id.clone(),
+                source: item.source.as_str().to_string(),
+                content: item.chunk.content.clone(),
+            })
+            .collect(),
+    };
+
+    let context = if request.include_context {
+        let tokenizer = tokenizer_for(Some(request.profile.as_deref().unwrap_or("ru")))
+            .map_err(ApiError::from)?;
+        let context_options = ContextOptions {
+            mode,
+            max_total_tokens: request.max_total_tokens.unwrap_or(30_000),
+            reserved_tokens: request.reserved_tokens.unwrap_or(200),
+            ..Default::default()
+        };
+        build_context(
+            &result,
+            &request.query,
+            &context_options,
+            tokenizer.as_ref(),
+        )
+        .map(|output| ContextResponse {
+            text: output.context,
+            entities: output.entities.len(),
+            relations: output.relations.len(),
+            chunks: output
+                .chunks
+                .iter()
+                .map(|chunk| ContextChunkResponse {
+                    chunk_id: chunk.chunk_id.clone(),
+                    reference_id: chunk.reference_id.clone(),
+                })
+                .collect(),
+            references: output
+                .references
+                .iter()
+                .map(|reference| ReferenceResponse {
+                    reference_id: reference.reference_id.clone(),
+                    file_path: reference.file_path.clone(),
+                })
+                .collect(),
+        })
+    } else {
+        None
+    };
+
+    Ok(QueryResponse {
+        as_of: as_of.map(|date| date.to_string()),
+        bm25,
+        retrieval: Some(retrieval),
+        context,
+    })
+}
+
+async fn chunk(
+    State(state): State<AppState>,
+    Path((name, id)): Path<(String, String)>,
+) -> Result<Json<StoredChunk>, ApiError> {
+    let handle = state.handle(&name).await?;
+    let workspace = handle.read().await;
+    workspace
+        .chunk(&id)
+        .cloned()
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("chunk not found: {id}")))
+}
+
+/// Optional date filter for the asset endpoints.
+#[derive(Debug, Default, Deserialize)]
+struct AssetQuery {
+    /// Serve only assets referenced by a document in force on this date.
+    as_of: Option<String>,
+}
+
+impl AssetQuery {
+    fn date(&self) -> Result<Option<Date>, ApiError> {
+        match self.as_of.as_deref() {
+            Some(text) => Date::parse(text)
+                .map(Some)
+                .map_err(|error| ApiError::bad_request(error.to_string())),
+            None => Ok(None),
+        }
+    }
+}
+
+/// List extracted images without their bytes.
+///
+/// `?as_of=YYYY-MM-DD` restricts the list to assets whose owner document is in
+/// force on that date; without it the workspace-wide list is returned.
+async fn list_assets(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Query(query): Query<AssetQuery>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let as_of = query.date()?;
+    let handle = state.handle(&name).await?;
+    let workspace = handle.read().await;
+    let visible = match as_of {
+        Some(date) => workspace.visible_assets(date),
+        None => workspace.assets().iter().collect(),
+    };
+    let assets = visible
+        .into_iter()
+        .map(|asset| {
+            serde_json::json!({
+                "id": asset.id,
+                "mime": asset.mime,
+                "file_name": asset.file_name,
+                "alt": asset.alt,
+                "description": asset.description,
+                "description_binding": asset.description_binding,
+                "size": asset.size,
+                "document_ids": asset.document_ids,
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(serde_json::json!({ "assets": assets })))
+}
+
+/// Serve the bytes of one content-addressed image.
+///
+/// `?as_of=YYYY-MM-DD` answers 404 when no document in force on that date owns
+/// the asset, so an edition deleted from the view cannot leak an image.
+async fn asset_content(
+    State(state): State<AppState>,
+    Path((name, id)): Path<(String, String)>,
+    Query(query): Query<AssetQuery>,
+) -> Result<axum::response::Response, ApiError> {
+    if id.len() != 32 || !id.chars().all(|character| character.is_ascii_hexdigit()) {
+        return Err(ApiError::not_found(format!("asset not found: {id}")));
+    }
+    let as_of = query.date()?;
+    let handle = state.handle(&name).await?;
+    let workspace = handle.read().await;
+    let asset = match as_of {
+        Some(date) => workspace.visible_asset(&id, date),
+        None => workspace.asset(&id),
+    }
+    .ok_or_else(|| ApiError::not_found(format!("asset not found: {id}")))?;
+    // Never serve a non-image inline: a manually written record or a migration
+    // must not turn this endpoint into an HTML/script origin.
+    if !matches!(
+        asset.mime.as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/tiff"
+    ) {
+        return Err(ApiError::unsupported_media(format!(
+            "asset {id} has unsupported MIME type {}",
+            asset.mime
+        )));
+    }
+    let bytes = workspace
+        .asset_bytes(&id)
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let mime = asset.mime.clone();
+    let file_name: String = asset
+        .file_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("image")
+        .chars()
+        .filter(|character| !character.is_control() && *character != '"')
+        .collect();
+    let file_name = if file_name.is_empty() {
+        "image".to_string()
+    } else {
+        file_name
+    };
+    drop(workspace);
+    let mut response = axum::body::Body::from(bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&mime)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    if let Ok(value) = HeaderValue::from_str(&format!("inline; filename=\"{file_name}\"")) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, max-age=31536000, immutable"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    Ok(response)
+}
