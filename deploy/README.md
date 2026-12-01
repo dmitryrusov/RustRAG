@@ -1,71 +1,75 @@
-# Локальный запуск RustRAG в Docker
+# Local Docker deployment
 
-Образ собирается **из релизного артефакта**, а не из исходников: `deploy/Dockerfile`
-скачивает `rustrag_0.62.0_amd64.deb` из GitHub Release `v0.62.0`, проверяет
-SHA-256 и устанавливает пакет в `debian:bookworm-slim`.
+The image is built **from the published release artifact**, not from source.
+`deploy/Dockerfile` downloads `rustrag_0.62.0_amd64.deb` from GitHub Release
+`v0.62.0`, verifies its SHA-256 and installs it into `debian:bookworm-slim`.
 
-## Состав
+## What runs
 
-| Компонент | Где работает | Адрес |
+| Component | Where | Address |
 |---|---|---|
-| RustRAG | контейнер `rustrag` | `http://127.0.0.1:18080` |
-| LLM Gemma 4 E4B | `sdrag-real-models-llm-1` (llama.cpp) | `http://llm:8080/v1` внутри сети моделей |
+| RustRAG | container `rustrag` | `http://127.0.0.1:18080` |
+| Gemma 4 E4B | `sdrag-real-models-llm-1` (llama.cpp) | `http://llm:8080/v1` on the models network |
 | FRIDA-Embeddings-V2-2B | `sdrag-real-models-embed-1` | `http://embed:8000/v1` |
-| Qdrant | уже запущенный экземпляр на хосте | `http://host.docker.internal:6333` |
+| Qdrant | existing host instance | `http://host.docker.internal:6333` |
 
-RustRAG подключается к сети `sdrag-real-models_default`, поэтому имена `llm` и
-`embed` резолвятся напрямую. Qdrant доступен через `host.docker.internal`.
+RustRAG joins the `sdrag-real-models_default` network, so the `llm` and `embed`
+names resolve directly. Qdrant is reached through `host.docker.internal`; the
+query path uses its approximate candidate set (`RUSTRAG_QDRANT_ANN=1`).
 
-## Запуск
+## Start
 
 ```powershell
-cd D:\_git_work\RAG_0002\rustrag
 docker compose -f deploy/compose.yml up -d --build
 docker compose -f deploy/compose.yml ps
 ```
 
-Проверка:
+Check the service:
 
 ```powershell
 curl.exe http://127.0.0.1:18080/health
 ```
 
-В ответе `configuration` должны быть:
+The `configuration` block must contain:
 
 - `embedding_binding`: `openai`
 - `embedding_model`: `frida-v2-2b`
 - `llm_model`: `gemma-4-e4b`
-- `vector_storage`: `SDRV` (векторы живут в Qdrant, коллекция `rustrag_docs`)
+- `vector_storage`: `SDRV` (records stay in the workspace, vectors live in Qdrant)
 
-## Индексация и запрос
+The entrypoint creates the default workspace `docs` on first start. It is
+persisted in the `rustrag-workspaces` volume.
+
+## Index and query
 
 ```powershell
-# Текст: тело запроса пишем в UTF-8-файл, чтобы не зависеть от кодировки консоли
+# Text: write the body to a UTF-8 file so the console encoding does not matter
 $body = @{
-  text = "Арендатор обязан своевременно вносить арендную плату."
-  file_source = "rent.txt"
+  text = "The tenant must pay rent no later than the fifth day of each month."
+  file_source = "lease.txt"
 } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText("$PWD\ingest.json", $body, (New-Object Text.UTF8Encoding($false)))
 curl.exe -s -X POST http://127.0.0.1:18080/documents/text -H "Content-Type: application/json" --data-binary "@$PWD\ingest.json"
 
-# Файл
-curl.exe -s -X POST http://127.0.0.1:18080/documents/upload -F "file=@D:\docs\rent.txt"
+# File
+curl.exe -s -X POST http://127.0.0.1:18080/documents/upload -F "file=@C:\docs\lease.txt"
 
-# Статус обработки (track_id из ответа выше)
+# Processing status (track_id from the response above)
 $track = "track-..."
 curl.exe -s "http://127.0.0.1:18080/documents/track_status/$track"
 
-# Вопрос
-$body = @{ query = "Кто обязан вносить арендную плату?"; mode = "mix" } | ConvertTo-Json -Compress
+# Question
+$body = @{ query = "When must the tenant pay rent?"; mode = "mix" } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText("$PWD\query.json", $body, (New-Object Text.UTF8Encoding($false)))
 curl.exe -s -X POST http://127.0.0.1:18080/query -H "Content-Type: application/json" --data-binary "@$PWD\query.json"
 ```
 
-Документы обрабатываются в фоне; при настроенном LLM извлекаются сущности и
-связи, а чанки, сущности и связи эмбеддятся через FRIDA. Векторы сохраняются в
-Qdrant, остальные записи — в томе `rustrag-workspaces`.
+Documents are processed in the background. With an LLM configured, entities and
+relations are extracted from each chunk, then chunks, entities and relations are
+embedded through FRIDA. Vectors are stored in the Qdrant collection
+`rustrag_docs`; the remaining records stay in the workspace volume.
 
-## Переопределение адресов
+## Endpoint overrides
 
 ```powershell
 $env:RUSTRAG_QDRANT_URL = "http://qdrant:6333"
@@ -75,20 +79,28 @@ $env:RUSTRAG_MODELS_NETWORK = "sdrag-real-models_default"
 docker compose -f deploy/compose.yml up -d
 ```
 
-Если контейнеры моделей пересоздавались под другим именем проекта, укажите
-актуальную сеть в `RUSTRAG_MODELS_NETWORK` или переключитесь на
+If the model containers are recreated under a different compose project, set
+`RUSTRAG_MODELS_NETWORK` to the new network name or switch to
 `host.docker.internal`.
 
-## Обслуживание
+## Maintenance
 
 ```powershell
 docker compose -f deploy/compose.yml logs -f rustrag
-docker compose -f deploy/compose.yml down          # сохраняет том
-docker compose -f deploy/compose.yml down -v       # удаляет воркспейсы
+docker compose -f deploy/compose.yml down          # keeps the volume
+docker compose -f deploy/compose.yml down -v       # removes the workspaces
 ```
 
-Коллекции Qdrant можно посмотреть так:
+Inspect the Qdrant collections:
 
 ```powershell
 curl.exe http://127.0.0.1:6333/collections
+```
+
+To build another release, pass its version and checksum to the build:
+
+```powershell
+docker compose -f deploy/compose.yml build `
+  --build-arg RUSTRAG_VERSION=0.62.0 `
+  --build-arg RUSTRAG_DEB_SHA256=<sha256-of-the-deb>
 ```
