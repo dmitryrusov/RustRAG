@@ -1,0 +1,9 @@
+target
+dist
+.git
+.github
+vendor
+harness
+data
+tests
+*.log

@@ -1,0 +1,72 @@
+name: rustrag
+
+# RustRAG runs from the published 0.62.0 release image and talks to services
+# that are already running on this machine:
+#
+#   llm / embed  — the `sdrag-real-models` compose stack
+#                  (llama.cpp + Gemma 4 E4B, FRIDA-Embeddings-V2-2B)
+#   qdrant       — the running Qdrant instance on the host, port 6333
+#
+# Start:  docker compose -f deploy/compose.yml up -d --build
+# Stop:   docker compose -f deploy/compose.yml down
+#
+# Override any endpoint with an environment variable, for example:
+#   $env:RUSTRAG_QDRANT_URL = "http://qdrant:6333"
+#   $env:RUSTRAG_EMBEDDING_URL = "http://host.docker.internal:18082/v1"
+
+services:
+  rustrag:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      args:
+        RUSTRAG_VERSION: "0.62.0"
+    image: rustrag:0.62.0
+    container_name: rustrag
+    restart: unless-stopped
+    ports:
+      - "18080:8080"
+    environment:
+      RUSTRAG_DATA_DIR: /data/workspaces
+      RUSTRAG_DEFAULT_WORKSPACE: docs
+      # FRIDA-Embeddings-V2-2B (OpenAI-compatible /v1/embeddings, 2048 dims).
+      RUSTRAG_EMBEDDING_URL: ${RUSTRAG_EMBEDDING_URL:-http://embed:8000/v1}
+      RUSTRAG_EMBEDDING_MODEL: ${RUSTRAG_EMBEDDING_MODEL:-frida-v2-2b}
+      RUSTRAG_EMBEDDING_DIM: ${RUSTRAG_EMBEDDING_DIM:-2048}
+      RUSTRAG_EMBEDDING_BATCH: "8"
+      RUSTRAG_EMBEDDING_TIMEOUT: "300"
+      # Gemma 4 E4B on llama.cpp (OpenAI-compatible /v1/chat/completions).
+      RUSTRAG_LLM_BASE_URL: ${RUSTRAG_LLM_BASE_URL:-http://llm:8080/v1}
+      RUSTRAG_LLM_MODEL: ${RUSTRAG_LLM_MODEL:-gemma-4-e4b}
+      RUSTRAG_LLM_KIND: openai
+      RUSTRAG_LLM_TIMEOUT_SECS: "300"
+      RUSTRAG_LLM_MAX_TOKENS: "1024"
+      # Approximate candidates from Qdrant on the query path.
+      RUSTRAG_QDRANT_ANN: "1"
+    command:
+      - serve
+      - --addr
+      - 0.0.0.0:8080
+      - --vector-url
+      - ${RUSTRAG_QDRANT_URL:-http://host.docker.internal:6333}
+      - --vector-prefix
+      - rustrag
+      - --llm-concurrency
+      - "1"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - rustrag-workspaces:/data/workspaces
+    networks:
+      - default
+      - models
+
+networks:
+  models:
+    external: true
+    name: ${RUSTRAG_MODELS_NETWORK:-sdrag-real-models_default}
+
+volumes:
+  rustrag-workspaces:
