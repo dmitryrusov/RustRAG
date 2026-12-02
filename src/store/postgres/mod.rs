@@ -41,7 +41,8 @@ use crate::bm25::{Bm25Index, Bm25Params};
 use crate::edition::Date;
 use crate::error::{Error, Result};
 use crate::pipeline::PipelineConfig;
-use crate::store::neo4j::{GraphStoreConfig, Neo4jStore};
+use crate::store::graph::GraphStore;
+use crate::store::neo4j::GraphStoreConfig;
 use crate::store::qdrant::{QdrantStore, VectorStoreConfig};
 use crate::store::records::{
     AssetRecord, DocStatusRecord, DocumentRecord, LlmCacheEntry, StoredChunk, StoredEntity,
@@ -110,9 +111,12 @@ impl Snapshot {
                 .qdrant
                 .as_ref()
                 .map(|store| store.collection().to_string()),
-            graph_store: workspace.neo4j.as_ref().map(|_| "neo4j".to_string()),
+            graph_store: workspace
+                .graph
+                .as_ref()
+                .map(|store| store.kind().to_string()),
             graph_workspace: workspace
-                .neo4j
+                .graph
                 .as_ref()
                 .map(|store| store.workspace_key().to_string()),
             documents: workspace.documents.clone(),
@@ -659,20 +663,19 @@ fn finish_graph(
     as_of: Option<Date>,
 ) -> Result<Workspace> {
     match (marker.as_deref(), stores.graph) {
-        (Some("neo4j"), None) => Err(Error::Message(format!(
-            "workspace {name} stores the graph in Neo4j; pass --graph-url (and \
-             RUSTRAG_NEO4J_USER/RUSTRAG_NEO4J_PASSWORD)"
+        (Some("neo4j") | Some("postgres"), None) => Err(Error::Message(format!(
+            "workspace {name} stores the graph in an external store; pass --graph-url"
         ))),
-        (Some("neo4j"), Some(config)) => {
+        (Some("neo4j") | Some("postgres"), Some(config)) => {
             let key = key.unwrap_or_else(|| name.to_string());
-            let store = Neo4jStore::connect(config, &key)?;
+            let store = GraphStore::connect(config, &key)?;
             let (entities, relations) = match as_of {
                 Some(date) => store.load_visible(date)?,
                 None => store.load()?,
             };
             workspace.entities = entities;
             workspace.relations = relations;
-            workspace.neo4j = Some(store);
+            workspace.graph = Some(store);
             Ok(workspace)
         }
         (Some(other), _) => Err(Error::Message(format!("unsupported graph store {other:?}"))),
@@ -756,7 +759,7 @@ fn attach_graph(
     config: Option<&GraphStoreConfig>,
 ) -> Result<()> {
     if let Some(config) = config {
-        workspace.neo4j = Some(Neo4jStore::connect(config, name)?);
+        workspace.graph = Some(GraphStore::connect(config, name)?);
     }
     Ok(())
 }

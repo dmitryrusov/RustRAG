@@ -1,4 +1,4 @@
-﻿name: CI
+name: CI
 
 on:
   push:
@@ -61,4 +61,3 @@ jobs:
         with:
           name: rustrag-${{ matrix.target }}
           path: dist/*
-

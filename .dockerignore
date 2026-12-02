@@ -4,6 +4,5 @@ dist
 .github
 vendor
 harness
-data
 tests
 *.log

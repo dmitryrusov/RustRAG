@@ -1,0 +1,649 @@
+//! SQL and the writer thread for the PostgreSQL graph store.
+
+use std::sync::mpsc::Receiver;
+
+use sqlx::postgres::{PgPool, PgPoolOptions};
+use sqlx::{Postgres, Row, Transaction};
+
+use crate::edition::Date;
+use crate::error::{Error, Result};
+use crate::store::graph_keys;
+use crate::store::records::{StoredEntity, StoredRelation, Window};
+
+use super::Command;
+
+/// Rows per statement. A document contributes thousands of records; keeping a
+/// statement to a few thousand rows bounds the parameter count and the memory.
+const BATCH: usize = 2_000;
+
+const SCHEMA: &[&str] = &[
+    "create table if not exists rustrag_graph_entity (
+        workspace text not null,
+        name text not null,
+        primary key (workspace, name)
+    )",
+    "create table if not exists rustrag_graph_occurrence (
+        workspace text not null,
+        key text not null,
+        ord bigint not null,
+        name text not null,
+        document_id text,
+        entity_type text not null default '',
+        description text not null default '',
+        source_ids text not null default '[]',
+        file_path text not null default '',
+        valid_from text,
+        valid_to text,
+        primary key (workspace, key)
+    )",
+    "create index if not exists rustrag_graph_occurrence_name
+        on rustrag_graph_occurrence (workspace, name)",
+    "create index if not exists rustrag_graph_occurrence_ord
+        on rustrag_graph_occurrence (workspace, ord)",
+    "create table if not exists rustrag_graph_relation (
+        workspace text not null,
+        key text not null,
+        ord bigint not null,
+        src text not null,
+        tgt text not null,
+        document_id text,
+        description text not null default '',
+        keywords text not null default '',
+        weight double precision not null default 1,
+        source_ids text not null default '[]',
+        file_path text not null default '',
+        valid_from text,
+        valid_to text,
+        primary key (workspace, key)
+    )",
+    "create index if not exists rustrag_graph_relation_src
+        on rustrag_graph_relation (workspace, src)",
+    "create index if not exists rustrag_graph_relation_tgt
+        on rustrag_graph_relation (workspace, tgt)",
+    "create index if not exists rustrag_graph_relation_ord
+        on rustrag_graph_relation (workspace, ord)",
+];
+
+pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let message = format!("cannot start the PostgreSQL graph runtime: {error}");
+            while let Ok(command) = rx.recv() {
+                reject(command, &message);
+            }
+            return;
+        }
+    };
+    let pool = match runtime.block_on(connect(&url)) {
+        Ok(pool) => pool,
+        Err(error) => {
+            let message = redact_secret(&error.to_string(), &url);
+            while let Ok(command) = rx.recv() {
+                reject(command, &message);
+            }
+            return;
+        }
+    };
+    if let Err(error) = runtime.block_on(ensure_schema(&pool)) {
+        let message = redact_secret(&error.to_string(), &url);
+        while let Ok(command) = rx.recv() {
+            reject(command, &message);
+        }
+        return;
+    }
+    while let Ok(command) = rx.recv() {
+        match command {
+            Command::Shutdown => break,
+            Command::Load(reply) => {
+                let _ = reply.send(runtime.block_on(load(&pool, &workspace, None)));
+            }
+            Command::LoadVisible(as_of, reply) => {
+                let _ = reply.send(runtime.block_on(load(&pool, &workspace, Some(as_of))));
+            }
+            Command::Save(entities, relations, reply) => {
+                let _ =
+                    reply.send(runtime.block_on(save(&pool, &workspace, &entities, &relations)));
+            }
+            Command::Delete(reply) => {
+                let _ = reply.send(runtime.block_on(delete(&pool, &workspace)));
+            }
+        }
+    }
+}
+
+fn reject(command: Command, message: &str) {
+    let error = || Error::Message(message.to_string());
+    match command {
+        Command::Load(reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::LoadVisible(_, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::Save(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::Delete(reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::Shutdown => {}
+    }
+}
+
+async fn connect(url: &str) -> Result<PgPool> {
+    PgPoolOptions::new()
+        .max_connections(2)
+        .connect(url)
+        .await
+        .map_err(db_error)
+}
+
+async fn ensure_schema(pool: &PgPool) -> Result<()> {
+    for statement in SCHEMA {
+        sqlx::query(statement)
+            .execute(pool)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+async fn load(
+    pool: &PgPool,
+    workspace: &str,
+    as_of: Option<Date>,
+) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
+    let (entity_sql, relation_sql, filter) = match as_of {
+        Some(date) => (
+            "select name, document_id, entity_type, description, source_ids, file_path,
+                    valid_from, valid_to
+             from rustrag_graph_occurrence
+             where workspace = $1
+               and (valid_from is null or valid_from <= $2)
+               and (valid_to is null or $2 < valid_to)
+             order by ord",
+            "select src, tgt, document_id, description, keywords, weight, source_ids,
+                    file_path, valid_from, valid_to
+             from rustrag_graph_relation
+             where workspace = $1
+               and (valid_from is null or valid_from <= $2)
+               and (valid_to is null or $2 < valid_to)
+             order by ord",
+            Some(date.to_string()),
+        ),
+        None => (
+            "select name, document_id, entity_type, description, source_ids, file_path,
+                    valid_from, valid_to
+             from rustrag_graph_occurrence
+             where workspace = $1
+             order by ord",
+            "select src, tgt, document_id, description, keywords, weight, source_ids,
+                    file_path, valid_from, valid_to
+             from rustrag_graph_relation
+             where workspace = $1
+             order by ord",
+            None,
+        ),
+    };
+
+    let mut entity_query = sqlx::query(entity_sql).bind(workspace);
+    let mut relation_query = sqlx::query(relation_sql).bind(workspace);
+    if let Some(filter) = &filter {
+        entity_query = entity_query.bind(filter);
+        relation_query = relation_query.bind(filter);
+    }
+    let entity_rows = entity_query.fetch_all(pool).await.map_err(db_error)?;
+    let relation_rows = relation_query.fetch_all(pool).await.map_err(db_error)?;
+
+    let mut entities = Vec::with_capacity(entity_rows.len());
+    for row in entity_rows {
+        entities.push(StoredEntity {
+            name: row.try_get("name").map_err(db_error)?,
+            document_id: row.try_get("document_id").map_err(db_error)?,
+            entity_type: row.try_get("entity_type").map_err(db_error)?,
+            description: row.try_get("description").map_err(db_error)?,
+            source_ids: parse_list(row.try_get("source_ids").map_err(db_error)?)?,
+            file_path: row.try_get("file_path").map_err(db_error)?,
+            window: Window {
+                valid_from: parse_date(row.try_get("valid_from").map_err(db_error)?)?,
+                valid_to: parse_date(row.try_get("valid_to").map_err(db_error)?)?,
+            },
+        });
+    }
+
+    let mut relations = Vec::with_capacity(relation_rows.len());
+    for row in relation_rows {
+        relations.push(StoredRelation {
+            src: row.try_get("src").map_err(db_error)?,
+            tgt: row.try_get("tgt").map_err(db_error)?,
+            document_id: row.try_get("document_id").map_err(db_error)?,
+            description: row.try_get("description").map_err(db_error)?,
+            keywords: row.try_get("keywords").map_err(db_error)?,
+            weight: row.try_get("weight").map_err(db_error)?,
+            source_ids: parse_list(row.try_get("source_ids").map_err(db_error)?)?,
+            file_path: row.try_get("file_path").map_err(db_error)?,
+            window: Window {
+                valid_from: parse_date(row.try_get("valid_from").map_err(db_error)?)?,
+                valid_to: parse_date(row.try_get("valid_to").map_err(db_error)?)?,
+            },
+        });
+    }
+    Ok((entities, relations))
+}
+
+async fn save(
+    pool: &PgPool,
+    workspace: &str,
+    entities: &[StoredEntity],
+    relations: &[StoredRelation],
+) -> Result<()> {
+    let entity_keys = graph_keys::entity_keys(entities);
+    let relation_keys = graph_keys::relation_keys(relations);
+    let current_entities = read_state(pool, workspace, "rustrag_graph_occurrence").await?;
+    let current_relations = read_state(pool, workspace, "rustrag_graph_relation").await?;
+    let entity_plan = graph_keys::plan(&current_entities, &entity_keys);
+    let relation_plan = graph_keys::plan(&current_relations, &relation_keys);
+    if entity_plan.is_empty() && relation_plan.is_empty() {
+        return Ok(());
+    }
+    let names = graph_keys::collect_names(entities, relations);
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    delete_keys(
+        &mut tx,
+        workspace,
+        "rustrag_graph_occurrence",
+        &entity_plan.deletes,
+    )
+    .await?;
+    delete_keys(
+        &mut tx,
+        workspace,
+        "rustrag_graph_relation",
+        &relation_plan.deletes,
+    )
+    .await?;
+    insert_names(&mut tx, workspace, &names).await?;
+    insert_entities(
+        &mut tx,
+        workspace,
+        entities,
+        &entity_keys,
+        &entity_plan.creates,
+    )
+    .await?;
+    insert_relations(
+        &mut tx,
+        workspace,
+        relations,
+        &relation_keys,
+        &relation_plan.creates,
+    )
+    .await?;
+    move_ordinals(
+        &mut tx,
+        workspace,
+        "rustrag_graph_occurrence",
+        &entity_plan.moves,
+    )
+    .await?;
+    move_ordinals(
+        &mut tx,
+        workspace,
+        "rustrag_graph_relation",
+        &relation_plan.moves,
+    )
+    .await?;
+    sqlx::query(
+        "delete from rustrag_graph_entity as e
+         where e.workspace = $1
+           and not exists (select 1 from rustrag_graph_occurrence o
+                           where o.workspace = e.workspace and o.name = e.name)
+           and not exists (select 1 from rustrag_graph_relation r
+                           where r.workspace = e.workspace
+                             and (r.src = e.name or r.tgt = e.name))",
+    )
+    .bind(workspace)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)
+}
+
+async fn delete(pool: &PgPool, workspace: &str) -> Result<()> {
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    for table in [
+        "rustrag_graph_occurrence",
+        "rustrag_graph_relation",
+        "rustrag_graph_entity",
+    ] {
+        let statement = format!("delete from {table} where workspace = $1");
+        sqlx::query(&statement)
+            .bind(workspace)
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    }
+    tx.commit().await.map_err(db_error)
+}
+
+async fn read_state(
+    pool: &PgPool,
+    workspace: &str,
+    table: &str,
+) -> Result<Vec<(Option<String>, u64)>> {
+    let statement = format!("select key, ord from {table} where workspace = $1");
+    let rows = sqlx::query(&statement)
+        .bind(workspace)
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)?;
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let key: String = row.try_get("key").map_err(db_error)?;
+        let ord: i64 = row.try_get("ord").map_err(db_error)?;
+        out.push((Some(key), ord.max(0) as u64));
+    }
+    Ok(out)
+}
+
+async fn delete_keys(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    table: &str,
+    keys: &[String],
+) -> Result<()> {
+    for chunk in keys.chunks(BATCH) {
+        let statement = format!("delete from {table} where workspace = $1 and key = any($2)");
+        sqlx::query(&statement)
+            .bind(workspace)
+            .bind(chunk.to_vec())
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+async fn insert_names(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    names: &[String],
+) -> Result<()> {
+    for chunk in names.chunks(BATCH) {
+        sqlx::query(
+            "insert into rustrag_graph_entity (workspace, name)
+             select $1, name from unnest($2::text[]) as t(name)
+             on conflict do nothing",
+        )
+        .bind(workspace)
+        .bind(chunk.to_vec())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+async fn insert_entities(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    entities: &[StoredEntity],
+    keys: &[(String, usize)],
+    creates: &[usize],
+) -> Result<()> {
+    for chunk in creates.chunks(BATCH) {
+        let row_keys: Vec<String> = chunk.iter().map(|&ord| keys[ord].0.clone()).collect();
+        let ords: Vec<i64> = chunk.iter().map(|&ord| ord as i64).collect();
+        let names: Vec<String> = chunk
+            .iter()
+            .map(|&ord| entities[ord].name.clone())
+            .collect();
+        let documents: Vec<Option<String>> = chunk
+            .iter()
+            .map(|&ord| entities[ord].document_id.clone())
+            .collect();
+        let types: Vec<String> = chunk
+            .iter()
+            .map(|&ord| entities[ord].entity_type.clone())
+            .collect();
+        let descriptions: Vec<String> = chunk
+            .iter()
+            .map(|&ord| entities[ord].description.clone())
+            .collect();
+        let sources: Vec<String> = chunk
+            .iter()
+            .map(|&ord| json_list(&entities[ord].source_ids))
+            .collect();
+        let paths: Vec<String> = chunk
+            .iter()
+            .map(|&ord| entities[ord].file_path.clone())
+            .collect();
+        let from: Vec<Option<String>> = chunk
+            .iter()
+            .map(|&ord| entities[ord].window.valid_from.map(|date| date.to_string()))
+            .collect();
+        let to: Vec<Option<String>> = chunk
+            .iter()
+            .map(|&ord| entities[ord].window.valid_to.map(|date| date.to_string()))
+            .collect();
+        sqlx::query(
+            "insert into rustrag_graph_occurrence
+             (workspace, key, ord, name, document_id, entity_type, description,
+              source_ids, file_path, valid_from, valid_to)
+             select $1, key, ord, name, document_id, entity_type, description,
+                    source_ids, file_path, valid_from, valid_to
+             from unnest($2::text[], $3::bigint[], $4::text[], $5::text[], $6::text[],
+                         $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
+               as t(key, ord, name, document_id, entity_type, description,
+                    source_ids, file_path, valid_from, valid_to)",
+        )
+        .bind(workspace)
+        .bind(row_keys)
+        .bind(ords)
+        .bind(names)
+        .bind(documents)
+        .bind(types)
+        .bind(descriptions)
+        .bind(sources)
+        .bind(paths)
+        .bind(from)
+        .bind(to)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+async fn insert_relations(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    relations: &[StoredRelation],
+    keys: &[(String, usize)],
+    creates: &[usize],
+) -> Result<()> {
+    for chunk in creates.chunks(BATCH) {
+        let row_keys: Vec<String> = chunk.iter().map(|&ord| keys[ord].0.clone()).collect();
+        let ords: Vec<i64> = chunk.iter().map(|&ord| ord as i64).collect();
+        let srcs: Vec<String> = chunk
+            .iter()
+            .map(|&ord| relations[ord].src.clone())
+            .collect();
+        let tgts: Vec<String> = chunk
+            .iter()
+            .map(|&ord| relations[ord].tgt.clone())
+            .collect();
+        let documents: Vec<Option<String>> = chunk
+            .iter()
+            .map(|&ord| relations[ord].document_id.clone())
+            .collect();
+        let descriptions: Vec<String> = chunk
+            .iter()
+            .map(|&ord| relations[ord].description.clone())
+            .collect();
+        let keywords: Vec<String> = chunk
+            .iter()
+            .map(|&ord| relations[ord].keywords.clone())
+            .collect();
+        let weights: Vec<f64> = chunk.iter().map(|&ord| relations[ord].weight).collect();
+        let sources: Vec<String> = chunk
+            .iter()
+            .map(|&ord| json_list(&relations[ord].source_ids))
+            .collect();
+        let paths: Vec<String> = chunk
+            .iter()
+            .map(|&ord| relations[ord].file_path.clone())
+            .collect();
+        let from: Vec<Option<String>> = chunk
+            .iter()
+            .map(|&ord| {
+                relations[ord]
+                    .window
+                    .valid_from
+                    .map(|date| date.to_string())
+            })
+            .collect();
+        let to: Vec<Option<String>> = chunk
+            .iter()
+            .map(|&ord| relations[ord].window.valid_to.map(|date| date.to_string()))
+            .collect();
+        sqlx::query(
+            "insert into rustrag_graph_relation
+             (workspace, key, ord, src, tgt, document_id, description, keywords,
+              weight, source_ids, file_path, valid_from, valid_to)
+             select $1, key, ord, src, tgt, document_id, description, keywords,
+                    weight, source_ids, file_path, valid_from, valid_to
+             from unnest($2::text[], $3::bigint[], $4::text[], $5::text[], $6::text[],
+                         $7::text[], $8::text[], $9::double precision[], $10::text[],
+                         $11::text[], $12::text[], $13::text[])
+               as t(key, ord, src, tgt, document_id, description, keywords,
+                    weight, source_ids, file_path, valid_from, valid_to)",
+        )
+        .bind(workspace)
+        .bind(row_keys)
+        .bind(ords)
+        .bind(srcs)
+        .bind(tgts)
+        .bind(documents)
+        .bind(descriptions)
+        .bind(keywords)
+        .bind(weights)
+        .bind(sources)
+        .bind(paths)
+        .bind(from)
+        .bind(to)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+async fn move_ordinals(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    table: &str,
+    moves: &[(String, usize)],
+) -> Result<()> {
+    if moves.is_empty() {
+        return Ok(());
+    }
+    for chunk in moves.chunks(BATCH) {
+        let keys: Vec<String> = chunk.iter().map(|(key, _)| key.clone()).collect();
+        let ords: Vec<i64> = chunk.iter().map(|(_, ord)| *ord as i64).collect();
+        let statement = format!(
+            "update {table} as t set ord = m.ord
+             from unnest($2::text[], $3::bigint[]) as m(key, ord)
+             where t.workspace = $1 and t.key = m.key"
+        );
+        sqlx::query(&statement)
+            .bind(workspace)
+            .bind(keys)
+            .bind(ords)
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    }
+    Ok(())
+}
+
+fn json_list(values: &[String]) -> String {
+    serde_json::to_string(values).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn parse_list(text: String) -> Result<Vec<String>> {
+    serde_json::from_str(&text)
+        .map_err(|error| Error::Message(format!("stored source_ids are not a JSON array: {error}")))
+}
+
+fn parse_date(value: Option<String>) -> Result<Option<Date>> {
+    match value {
+        Some(text) if !text.is_empty() => Ok(Some(Date::parse(&text)?)),
+        _ => Ok(None),
+    }
+}
+
+fn db_error(error: sqlx::Error) -> Error {
+    Error::Message(format!("postgres graph: {error}"))
+}
+
+/// Hides the password of a connection URL.
+pub(super) fn redact_url(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let prefix = &url[..scheme_end + 3];
+    let rest = &url[scheme_end + 3..];
+    let Some(at) = rest.find('@') else {
+        return url.to_string();
+    };
+    let authority = &rest[..at];
+    let Some(colon) = authority.find(':') else {
+        return url.to_string();
+    };
+    format!("{prefix}{}:***{}", &authority[..colon], &rest[at..])
+}
+
+/// Removes the password from a driver error message.
+pub(super) fn redact_secret(message: &str, url: &str) -> String {
+    match url_password(url) {
+        Some(password) if !password.is_empty() => message.replace(&password, "***"),
+        _ => message.to_string(),
+    }
+}
+
+fn url_password(url: &str) -> Option<String> {
+    let rest = url.split("://").nth(1)?;
+    let authority = rest.split(['/', '?']).next()?;
+    let credentials = authority.split('@').next()?;
+    let mut parts = credentials.splitn(2, ':');
+    parts.next()?;
+    parts.next().map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redaction_hides_the_password() {
+        let url = "postgres://user:s3cret@host:5432/db";
+        assert_eq!(redact_url(url), "postgres://user:***@host:5432/db");
+        assert_eq!(
+            redact_secret("could not connect with s3cret", url),
+            "could not connect with ***"
+        );
+        assert_eq!(redact_url("postgres://host/db"), "postgres://host/db");
+    }
+
+    #[test]
+    fn lists_round_trip() {
+        let values = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(parse_list(json_list(&values)).unwrap(), values);
+        assert!(parse_list("{".to_string()).is_err());
+    }
+}

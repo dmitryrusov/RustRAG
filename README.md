@@ -21,7 +21,7 @@ parsers are optional integrations that stay disabled until configured.
 - **Migration included.** Import an existing LightRAG deployment from its files, PostgreSQL,
   Qdrant, Neo4j or MongoDB stores, or import GraphRAG tables.
 
-Current release: **0.62.0**.
+Current release: **0.63.0**.
 
 ---
 

@@ -1,6 +1,5 @@
 //! HTTP transaction access for the Neo4j graph store.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -9,10 +8,34 @@ use serde_json::{json, Value};
 use super::GraphStoreConfig;
 use crate::edition::Date;
 use crate::error::{Error, Result};
-use crate::ids::md5_hex;
+use crate::store::graph_keys;
 use crate::store::records::{StoredEntity, StoredRelation, Window};
 
-const TIMEOUT: Duration = Duration::from_secs(60);
+/// Client timeout for one Neo4j transaction.
+///
+/// A single document can carry tens of thousands of entities; committing that
+/// much in one transaction regularly needs minutes, so the value is generous
+/// and can be raised for very large documents.
+fn timeout() -> Duration {
+    std::env::var("RUSTRAG_NEO4J_TIMEOUT")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map_or_else(|| Duration::from_secs(600), Duration::from_secs)
+}
+
+/// Indexes that keep `MERGE`/`MATCH` by workspace and name from scanning the
+/// whole label. Without them a large save degrades quadratically.
+const SCHEMA: &[&str] = &[
+    "CREATE INDEX rustrag_entity_ws_name IF NOT EXISTS \
+     FOR (e:RustRagEntity) ON (e.workspace, e.name)",
+    "CREATE INDEX rustrag_entity_ws IF NOT EXISTS \
+     FOR (e:RustRagEntity) ON (e.workspace)",
+    "CREATE INDEX rustrag_occ_ws_key IF NOT EXISTS \
+     FOR (o:RustRagEntityOccurrence) ON (o.workspace, o.key)",
+    "CREATE INDEX rustrag_occ_ws IF NOT EXISTS \
+     FOR (o:RustRagEntityOccurrence) ON (o.workspace)",
+];
 
 const DELETE_OCCURRENCES: &str =
     "MATCH (o:RustRagEntityOccurrence {workspace: $workspace}) DETACH DELETE o";
@@ -116,7 +139,7 @@ struct Client {
 impl Client {
     fn new(config: &GraphStoreConfig, workspace: &str) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .timeout(TIMEOUT)
+            .timeout(timeout())
             .build()
             .map_err(|error| Error::Message(format!("cannot build the Neo4j client: {error}")))?;
         Ok(Self {
@@ -131,6 +154,18 @@ impl Client {
 
     fn endpoint(&self) -> String {
         format!("{}/db/{}/tx/commit", self.url, self.database)
+    }
+
+    /// Create the supporting indexes if the database does not have them yet.
+    ///
+    /// Each statement is sent on its own: Neo4j refuses to mix several schema
+    /// changes (or schema and data changes) inside one transaction.
+    async fn ensure_schema(&self) -> Result<()> {
+        for statement in SCHEMA {
+            self.send(json!({ "statements": [{ "statement": statement }] }))
+                .await?;
+        }
+        Ok(())
     }
 
     async fn load(&self) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
@@ -162,9 +197,11 @@ impl Client {
     }
 
     async fn save(&self, entities: &[StoredEntity], relations: &[StoredRelation]) -> Result<()> {
+        let entity_keys = graph_keys::entity_keys(entities);
+        let relation_keys = graph_keys::relation_keys(relations);
         let entity_rows = keyed_entities(entities);
         let relation_rows = keyed_relations(relations);
-        let names = collect_names(entities, relations);
+        let names = graph_keys::collect_names(entities, relations);
         let (current_entities, current_relations) = self.read_state().await?;
         // A graph stored before the `key` property existed cannot be diffed;
         // rewrite it once and record the keys.
@@ -174,8 +211,8 @@ impl Client {
             return self.rewrite(&names, &entity_rows, &relation_rows).await;
         }
 
-        let entity_plan = plan(&current_entities, &entity_rows);
-        let relation_plan = plan(&current_relations, &relation_rows);
+        let entity_plan = graph_keys::plan(&current_entities, &entity_keys);
+        let relation_plan = graph_keys::plan(&current_relations, &relation_keys);
         if entity_plan.is_empty() && relation_plan.is_empty() {
             return Ok(());
         }
@@ -197,27 +234,47 @@ impl Client {
             "parameters": { "workspace": self.workspace, "names": names },
         }));
         if !entity_plan.creates.is_empty() {
+            let rows: Vec<Value> = entity_plan
+                .creates
+                .iter()
+                .map(|&ord| entity_value(&entities[ord], ord, &entity_keys[ord].0))
+                .collect();
             statements.push(json!({
                 "statement": CREATE_OCCURRENCES,
-                "parameters": { "workspace": self.workspace, "entities": entity_plan.creates },
+                "parameters": { "workspace": self.workspace, "entities": rows },
             }));
         }
         if !relation_plan.creates.is_empty() {
+            let rows: Vec<Value> = relation_plan
+                .creates
+                .iter()
+                .map(|&ord| relation_value(&relations[ord], ord, &relation_keys[ord].0))
+                .collect();
             statements.push(json!({
                 "statement": CREATE_RELATIONS,
-                "parameters": { "workspace": self.workspace, "relations": relation_plan.creates },
+                "parameters": { "workspace": self.workspace, "relations": rows },
             }));
         }
         if !entity_plan.moves.is_empty() {
+            let moves: Vec<Value> = entity_plan
+                .moves
+                .iter()
+                .map(|(key, ord)| json!({ "key": key, "ord": ord }))
+                .collect();
             statements.push(json!({
                 "statement": UPDATE_OCCURRENCE_ORDINALS,
-                "parameters": { "workspace": self.workspace, "moves": entity_plan.moves },
+                "parameters": { "workspace": self.workspace, "moves": moves },
             }));
         }
         if !relation_plan.moves.is_empty() {
+            let moves: Vec<Value> = relation_plan
+                .moves
+                .iter()
+                .map(|(key, ord)| json!({ "key": key, "ord": ord }))
+                .collect();
             statements.push(json!({
                 "statement": UPDATE_RELATION_ORDINALS,
-                "parameters": { "workspace": self.workspace, "moves": relation_plan.moves },
+                "parameters": { "workspace": self.workspace, "moves": moves },
             }));
         }
         statements.push(json!({
@@ -329,50 +386,6 @@ impl Client {
     }
 }
 
-/// The difference between the stored graph rows and the desired ones.
-#[derive(Default)]
-struct GraphPlan {
-    deletes: Vec<String>,
-    creates: Vec<Value>,
-    moves: Vec<Value>,
-}
-
-impl GraphPlan {
-    fn is_empty(&self) -> bool {
-        self.deletes.is_empty() && self.creates.is_empty() && self.moves.is_empty()
-    }
-}
-
-/// Plan the minimal graph writes that turn `current` into `desired`.
-///
-/// Keys already carry an occurrence suffix for identical records, so a key is
-/// unique within its kind. A row whose content changed has a new key and is
-/// therefore deleted and recreated; a row that only moved gets an `ord` update.
-fn plan(current: &[(Option<String>, u64)], desired: &[(String, usize, Value)]) -> GraphPlan {
-    let current_by_key: HashMap<&str, u64> = current
-        .iter()
-        .filter_map(|(key, ord)| key.as_deref().map(|key| (key, *ord)))
-        .collect();
-    let desired_keys: HashSet<&str> = desired.iter().map(|(key, _, _)| key.as_str()).collect();
-    let mut plan = GraphPlan {
-        deletes: current
-            .iter()
-            .filter_map(|(key, _)| key.as_deref())
-            .filter(|key| !desired_keys.contains(key))
-            .map(str::to_string)
-            .collect(),
-        ..GraphPlan::default()
-    };
-    for (key, ord, value) in desired {
-        match current_by_key.get(key.as_str()) {
-            Some(existing) if *existing == *ord as u64 => {}
-            Some(_) => plan.moves.push(json!({ "key": key, "ord": ord })),
-            None => plan.creates.push(value.clone()),
-        }
-    }
-    plan
-}
-
 fn parse_state(response: &Value, index: usize) -> Result<Vec<(Option<String>, u64)>> {
     let rows = rows(response, index)?;
     let mut out = Vec::with_capacity(rows.len());
@@ -385,77 +398,24 @@ fn parse_state(response: &Value, index: usize) -> Result<Vec<(Option<String>, u6
     Ok(out)
 }
 
-fn collect_names(entities: &[StoredEntity], relations: &[StoredRelation]) -> Vec<String> {
-    let mut names = BTreeSet::new();
-    for entity in entities {
-        names.insert(entity.name.clone());
-    }
-    for relation in relations {
-        names.insert(relation.src.clone());
-        names.insert(relation.tgt.clone());
-    }
-    names.into_iter().collect()
-}
-
 fn keyed_entities(entities: &[StoredEntity]) -> Vec<(String, usize, Value)> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(entities.len());
-    for (ord, entity) in entities.iter().enumerate() {
-        let base = entity_hash(entity);
-        let count = seen.entry(base.clone()).or_insert(0);
-        let key = format!("{base}-{count}");
-        *count += 1;
-        out.push((key.clone(), ord, entity_value(entity, ord, &key)));
-    }
-    out
+    graph_keys::entity_keys(entities)
+        .into_iter()
+        .map(|(key, ord)| {
+            let value = entity_value(&entities[ord], ord, &key);
+            (key, ord, value)
+        })
+        .collect()
 }
 
 fn keyed_relations(relations: &[StoredRelation]) -> Vec<(String, usize, Value)> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut out = Vec::with_capacity(relations.len());
-    for (ord, relation) in relations.iter().enumerate() {
-        let base = relation_hash(relation);
-        let count = seen.entry(base.clone()).or_insert(0);
-        let key = format!("{base}-{count}");
-        *count += 1;
-        out.push((key.clone(), ord, relation_value(relation, ord, &key)));
-    }
-    out
-}
-
-/// Content hash of an entity occurrence.
-///
-/// The window is part of the hash, so a record whose validity changed is
-/// rewritten; the occurrence suffix added by [`keyed_entities`] keeps two
-/// identical records apart.
-fn entity_hash(entity: &StoredEntity) -> String {
-    let canonical = json!({
-        "name": entity.name,
-        "document_id": entity.document_id,
-        "entity_type": entity.entity_type,
-        "description": entity.description,
-        "source_ids": entity.source_ids,
-        "file_path": entity.file_path,
-        "valid_from": entity.window.valid_from.map(|date| date.to_string()),
-        "valid_to": entity.window.valid_to.map(|date| date.to_string()),
-    });
-    md5_hex(canonical.to_string().as_bytes())
-}
-
-fn relation_hash(relation: &StoredRelation) -> String {
-    let canonical = json!({
-        "src": relation.src,
-        "tgt": relation.tgt,
-        "document_id": relation.document_id,
-        "description": relation.description,
-        "keywords": relation.keywords,
-        "weight": relation.weight,
-        "source_ids": relation.source_ids,
-        "file_path": relation.file_path,
-        "valid_from": relation.window.valid_from.map(|date| date.to_string()),
-        "valid_to": relation.window.valid_to.map(|date| date.to_string()),
-    });
-    md5_hex(canonical.to_string().as_bytes())
+    graph_keys::relation_keys(relations)
+        .into_iter()
+        .map(|(key, ord)| {
+            let value = relation_value(&relations[ord], ord, &key);
+            (key, ord, value)
+        })
+        .collect()
 }
 
 fn entity_value(entity: &StoredEntity, ord: usize, key: &str) -> Value {
@@ -613,6 +573,10 @@ fn worker(config: GraphStoreConfig, workspace: String, rx: Receiver<Command>) {
             return;
         }
     };
+    // Best effort: a missing index only makes saves slower, never incorrect.
+    if let Err(error) = runtime.block_on(client.ensure_schema()) {
+        eprintln!("rustrag: neo4j schema setup skipped: {error}");
+    }
     while let Ok(command) = rx.recv() {
         match command {
             Command::Shutdown => break,
@@ -713,7 +677,11 @@ mod tests {
 
         // A disappeared key is deleted; an unchanged one produces no request.
         let current = vec![(Some(first[0].0.clone()), 0), (Some("other-0".into()), 1)];
-        let unchanged_plan = plan(&current, &first);
+        let first_keys: Vec<(String, usize)> = first
+            .iter()
+            .map(|(key, ord, _)| (key.clone(), *ord))
+            .collect();
+        let unchanged_plan = graph_keys::plan(&current, &first_keys);
         assert_eq!(unchanged_plan.deletes, vec!["other-0".to_string()]);
         assert!(unchanged_plan.creates.is_empty());
         assert!(unchanged_plan.moves.is_empty());
@@ -743,7 +711,11 @@ mod tests {
             .iter()
             .map(|(key, ord, _)| (Some(key.clone()), *ord as u64))
             .collect();
-        let move_plan = plan(&current, &reversed);
+        let reversed_keys: Vec<(String, usize)> = reversed
+            .iter()
+            .map(|(key, ord, _)| (key.clone(), *ord))
+            .collect();
+        let move_plan = graph_keys::plan(&current, &reversed_keys);
         assert!(move_plan.deletes.is_empty());
         assert!(move_plan.creates.is_empty());
         assert_eq!(move_plan.moves.len(), 2);

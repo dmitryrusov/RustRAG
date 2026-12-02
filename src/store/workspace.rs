@@ -7,7 +7,7 @@ use std::sync::RwLock;
 use crate::bm25::{Analysis, Bm25Index, Bm25Params};
 use crate::edition::{Date, DocumentMeta};
 use crate::error::{Error, Result};
-use crate::store::neo4j::Neo4jStore;
+use crate::store::graph::GraphStore;
 use crate::store::postgres::{Loaded, PgStore, Snapshot};
 use crate::store::qdrant::QdrantStore;
 use crate::store::records::{
@@ -102,7 +102,7 @@ pub struct Workspace {
     pub(super) pipeline: Option<crate::pipeline::PipelineConfig>,
     pub(super) postgres: Option<PgStore>,
     pub(super) qdrant: Option<QdrantStore>,
-    pub(super) neo4j: Option<Neo4jStore>,
+    pub(super) graph: Option<GraphStore>,
     /// Candidate limit when the workspace was opened for an approximate query.
     ///
     /// `Some` means the vectors were deliberately not loaded; a query must use
@@ -149,7 +149,7 @@ impl Workspace {
             pipeline,
             postgres: None,
             qdrant: None,
-            neo4j: None,
+            graph: None,
             ann_limit: None,
             read_only: false,
         })
@@ -1033,14 +1033,22 @@ impl Workspace {
         self.qdrant.as_ref().map(QdrantStore::location)
     }
 
-    /// True when the graph lives in Neo4j instead of the record store.
-    pub fn is_neo4j(&self) -> bool {
-        self.neo4j.is_some()
+    /// True when the graph lives in an external store instead of the record store.
+    pub fn is_external_graph(&self) -> bool {
+        self.graph.is_some()
     }
 
-    /// Neo4j workspace location, when the graph is external.
+    /// True when an external graph store keeps the graph.
+    ///
+    /// Kept for callers written before PostgreSQL became an option; it means
+    /// "the graph is not in the record store", not "the engine is Neo4j".
+    pub fn is_neo4j(&self) -> bool {
+        self.graph.is_some()
+    }
+
+    /// External graph store location, when the graph is external.
     pub fn graph_store_location(&self) -> Option<&str> {
-        self.neo4j.as_ref().map(Neo4jStore::location)
+        self.graph.as_ref().map(GraphStore::location)
     }
 
     /// True for a date-filtered, read-only view.
@@ -1080,8 +1088,8 @@ impl Workspace {
         // Vectors go first: if the record store then fails, the old metadata
         // still describes the old state and the orphaned points are replaced by
         // the next save.
-        if let Some(neo4j) = &self.neo4j {
-            neo4j.save(&self.entities, &self.relations)?;
+        if let Some(graph) = &self.graph {
+            graph.save(&self.entities, &self.relations)?;
         }
         if let Some(qdrant) = &self.qdrant {
             qdrant.save(&self.vectors, self.embedding_dimensions())?;

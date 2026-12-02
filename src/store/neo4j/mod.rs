@@ -42,10 +42,24 @@ use crate::edition::Date;
 use crate::error::{Error, Result};
 use crate::store::records::{StoredEntity, StoredRelation};
 
+/// Which engine keeps the workspace graph.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphStoreKind {
+    /// Neo4j over the HTTP transactional endpoint.
+    #[default]
+    Neo4j,
+    /// PostgreSQL tables.
+    Postgres,
+}
+
 /// Where to keep the workspace graph.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GraphStoreConfig {
-    /// Neo4j HTTP endpoint, for example `http://127.0.0.1:7474`.
+    /// Engine that keeps the graph.
+    #[serde(default)]
+    pub kind: GraphStoreKind,
+    /// Neo4j HTTP endpoint (`http://host:7474`) or a PostgreSQL URL.
     pub url: String,
     /// User name for HTTP Basic authentication.
     #[serde(skip_serializing)]
@@ -70,14 +84,27 @@ impl std::fmt::Debug for GraphStoreConfig {
 }
 
 impl GraphStoreConfig {
-    /// Neo4j URL with the default `neo4j` database and no credentials.
+    /// Graph store for `url`; the engine follows the URL scheme.
     pub fn new(url: impl Into<String>) -> Self {
+        let url = url.into();
+        let kind = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+            GraphStoreKind::Postgres
+        } else {
+            GraphStoreKind::Neo4j
+        };
         Self {
-            url: url.into(),
+            kind,
+            url,
             user: None,
             password: None,
             database: "neo4j".to_string(),
         }
+    }
+
+    /// Force an engine instead of inferring it from the URL.
+    pub fn with_kind(mut self, kind: GraphStoreKind) -> Self {
+        self.kind = kind;
+        self
     }
 
     /// Set HTTP Basic credentials.
@@ -97,9 +124,18 @@ impl GraphStoreConfig {
     ///
     /// # Errors
     ///
-    /// A non-HTTP URL, credentials in the URL, a password without a user, or
-    /// an unsafe database name.
+    /// A URL that does not match the engine, credentials in a Neo4j URL, a
+    /// password without a user, or an unsafe database name.
     pub fn validate(&self) -> Result<()> {
+        if self.kind == GraphStoreKind::Postgres {
+            if !self.url.starts_with("postgres://") && !self.url.starts_with("postgresql://") {
+                return Err(Error::Message(
+                    "PostgreSQL graph store URL must start with postgres:// or postgresql://"
+                        .into(),
+                ));
+            }
+            return Ok(());
+        }
         if !self.url.starts_with("http://") && !self.url.starts_with("https://") {
             return Err(Error::Message(
                 "graph store URL must start with http:// or https://".into(),

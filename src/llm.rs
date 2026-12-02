@@ -43,11 +43,13 @@ use crate::error::{Error, Result};
 pub const EXTRACTION_SYSTEM: &str = r#"You extract a knowledge graph from text. Return ONLY a JSON object with this exact shape:
 {"entities":[{"name":"...","type":"person|organization|document|legal_reference|concept","description":"..."}],"relationships":[{"source":"...","target":"...","description":"...","keywords":"..."}]}
 Rules:
-- Use the language of the source text for names and descriptions.
+- Copy names exactly as they appear; write every description in Russian.
 - Names must be mentions that occur in the text; do not invent or translate them.
 - A relationship must connect two entities from the same text, and source/target must equal their names.
 - Descriptions are one short sentence of evidence, not a summary of the whole text.
-- Return an empty array instead of guessing. No markdown, no commentary."#;
+- Return an empty array instead of guessing. No markdown, no commentary.
+- A table row looks like "Column > value; Column > value". Every cell of the row is a separate entity, including the column name: "Слова и словосочетания > A — chemisch" gives "Слова и словосочетания", "A" and "chemisch".
+- Extract table cells even when they are numbers, single letters or language codes; never replace them with "???", "unknown" or "неизвестно"."#;
 
 /// Prompt used for the optional second extraction pass (gleaning).
 ///
@@ -58,10 +60,12 @@ pub const GLEANING_SYSTEM: &str = r#"You improve a knowledge-graph extraction. Y
 {"entities":[{"name":"...","type":"person|organization|document|legal_reference|concept","description":"..."}],"relationships":[{"source":"...","target":"...","description":"...","keywords":"..."}]}
 Rules:
 - Report only entities and relationships that are missing from the existing extraction.
-- Names must be mentions that occur in the text; do not invent or translate them.
+- Copy names exactly as they appear; write every description in Russian.
 - A relationship must connect two entities from the same text.
 - Descriptions are one short sentence of evidence.
-- Return empty arrays when nothing is missing. No markdown, no commentary."#;
+- Return empty arrays when nothing is missing. No markdown, no commentary.
+- A table row looks like "Column > value; Column > value". Every cell of the row is a separate entity, including the column name.
+- Extract table cells even when they are numbers, single letters or language codes; never replace them with "???", "unknown" or "неизвестно"."#;
 
 /// Prompt used when the WebUI asks a question and a provider is configured.
 pub const GENERATION_SYSTEM: &str = r#"You answer questions using only the supplied context. Cite evidence as [n] where n is the reference number. If the context is insufficient, say so explicitly instead of guessing. Answer in the language of the question, concisely."#;

@@ -1,106 +1,261 @@
-# Local Docker deployment
+# Full RustRAG environment in Docker Compose
 
-The image is built **from the published release artifact**, not from source.
-`deploy/Dockerfile` downloads `rustrag_0.62.0_amd64.deb` from GitHub Release
-`v0.62.0`, verifies its SHA-256 and installs it into `debian:bookworm-slim`.
+A single `compose.yml` brings up the application, both models, Qdrant,
+PostgreSQL and the OpenAI-compatible gateway for external clients.
 
-## What runs
-
-| Component | Where | Address |
+| Component | Container | Address |
 |---|---|---|
-| RustRAG | container `rustrag` | `http://127.0.0.1:18080` |
-| Gemma 4 E4B | `sdrag-real-models-llm-1` (llama.cpp) | `http://llm:8080/v1` on the models network |
-| FRIDA-Embeddings-V2-2B | `sdrag-real-models-embed-1` | `http://embed:8000/v1` |
-| Qdrant | existing host instance | `http://host.docker.internal:6333` |
+| RustRAG (REST + WebUI) | `rustrag` | `http://127.0.0.1:18080` |
+| Gemma 4 E4B (llama.cpp) | `rustrag-llm` | `http://127.0.0.1:18081/v1` |
+| USER-bge-m3 (deepvk) | `rustrag-embed` | `http://127.0.0.1:18082/v1` |
+| Qdrant | `rustrag-qdrant` | `http://127.0.0.1:6333` |
+| PostgreSQL (graph) | `rustrag-postgres` | `127.0.0.1:55432` |
+| OpenAI-compatible gateway | `rustrag-openai` | `http://127.0.0.1:18083/v1` |
+| Reindex (profile `reindex`) | `rustrag-reindex` | `http://127.0.0.1:18084` |
+| Graph UI (profile `graph`) | `rustrag-graph` | `http://127.0.0.1:18086` |
 
-RustRAG joins the `sdrag-real-models_default` network, so the `llm` and `embed`
-names resolve directly. Qdrant is reached through `host.docker.internal`; the
-query path uses its approximate candidate set (`RUSTRAG_QDRANT_ANN=1`).
+RustRAG reaches Qdrant at `http://qdrant:6333`, the graph at
+`postgres://postgres:rustrag-pg@postgres:5432/rustrag`, and the models at
+`http://llm:8080/v1` and `http://embed:8000/v1`.
 
 ## Start
 
 ```powershell
+cd path\to\rustrag
 docker compose -f deploy/compose.yml up -d --build
 docker compose -f deploy/compose.yml ps
 ```
 
-Check the service:
+The first run builds `rustrag:0.63.0` from the release `.deb` and
+`sdrag-frida-embed:latest`, and pulls the Qdrant, PostgreSQL and Python images.
+Until the v0.63.0 release assets are published, pass the checksum explicitly
+(`RUSTRAG_DEB_SHA256`) or build with an empty one; the Dockerfile prints a
+warning when verification is skipped.
 
-```powershell
-curl.exe http://127.0.0.1:18080/health
+## Clean data
+
+Old workspaces were removed; the data of the old test `gost-qdrant` was not
+migrated. There is one empty `gost` workspace, already marked with
+`vector_store: qdrant` and `graph_store: postgres`:
+
+```json
+{
+  "vector_store": "qdrant",
+  "vector_collection": "rustrag_gost",
+  "graph_store": "postgres",
+  "graph_workspace": "gost"
+}
 ```
 
-The `configuration` block must contain:
-
-- `embedding_binding`: `openai`
-- `embedding_model`: `frida-v2-2b`
-- `llm_model`: `gemma-4-e4b`
-- `vector_storage`: `SDRV` (records stay in the workspace, vectors live in Qdrant)
-
-The entrypoint creates the default workspace `docs` on first start. It is
-persisted in the `rustrag-workspaces` volume.
-
-## Index and query
+It is ready for the full-corpus index. Qdrant and the graph are empty:
 
 ```powershell
-# Text: write the body to a UTF-8 file so the console encoding does not matter
+curl.exe http://127.0.0.1:6333/collections
+docker exec rustrag-postgres psql -U postgres -d rustrag -c "select count(*) from rustrag_graph_occurrence"
+```
+
+Volumes:
+
+| Volume | Purpose |
+|---|---|
+| `rustrag_rustrag-workspaces` | file workspaces (external, survives `down -v`) |
+| `rustrag_qdrant-data` | Qdrant |
+| `rustrag_pg-data` | PostgreSQL (graph) |
+| `rustrag-gemma`, `rustrag-user` | models (external) |
+
+The default PostgreSQL password is `rustrag-pg`; override it with
+`PG_PASSWORD` when starting compose.
+
+## Indexing the full GOST corpus
+
+The full corpus is 18,262 GOST standards and 1,758,721 pre-chunked chunks.
+Indexing runs shard by shard, about 20,000 chunks each (87 workspaces
+`gost_g000` … `gost_g086`), because RustRAG keeps chunks and the graph in
+memory.
+
+Important: **chunks are never rebuilt**. The driver reads JSONL files where
+tables are already split row by row, including `rowspan`/`colspan`: every row
+keeps its column paths and merged cells. The driver posts those chunks to
+`/workspaces/{name}/chunks` with `"llm": true`; the LLM extracts entities and
+relations from the exact table-row boundaries.
+
+Pipeline:
+
+```powershell
+# 1. GOST standards from html/index.tsv + chunk counts
+python gost_manifest.py
+
+# 2. 87 balanced shards
+python gost_plan.py
+
+# 3. Split the JSONL into shards (byte for byte, no re-chunking)
+python gost_split_chunks.py
+
+# 4. Run indexing (requires rustrag-reindex on :18084)
+python gost_full_graph.py
+```
+
+The driver is resumable: `gost_full_state.jsonl` stores processed `uid`s and
+`gost_full_shards_done.json` stores finished shards. Errors go to
+`gost_full_failures.jsonl`; the next run retries them.
+
+State and log files:
+
+| File | Purpose |
+|---|---|
+| `gost_manifest.jsonl` | GOST standards, their chunks and metadata |
+| `gost_full_shards.json` | shard layout |
+| `gost_shard_map.json` | `uid → shard` |
+| `gost_full_chunks/*.jsonl` | exact chunks per shard |
+| `gost_full_state.jsonl` | processed documents |
+| `gost_full_shards_done.json` | completed shards |
+| `gost_full_index.log` | indexing log |
+
+Progress:
+
+```powershell
+python gost_status.py
+```
+
+The script reports documents, chunks, completed shards, errors, the number of
+Qdrant points and graph entities/relations.
+
+Checking a single shard:
+
+```powershell
+curl.exe http://127.0.0.1:18084/workspaces/gost_g000
+curl.exe -X POST http://127.0.0.1:18084/query `
+  -H "Content-Type: application/json" `
+  -H "RUSTRAG-WORKSPACE: gost_g000" `
+  --data-binary "@$PWD\query.json"
+```
+
+The sharded index is not merged into one workspace: a query targets a specific
+shard through `RUSTRAG-WORKSPACE`. Fan-out across all shards is a separate
+task.
+
+During bulk indexing, the main `rustrag` and `rustrag-reindex` must not write
+to the same workspace: keep only `rustrag-reindex` running.
+
+### Batching and saving
+
+A large GOST (up to 12,000 chunks) is sent in batches of `--batch-chunks`
+(1,500 by default) with a `/save` after every batch. A failure therefore costs
+one batch instead of a multi-hour document, and the PostgreSQL transaction
+stays small. A document is written to `gost_full_state.jsonl` only after a
+successful save, so a failed document is processed again.
+
+Each batch creates its own document record with the same `source` (the GOST
+HTML path), so the `documents` counter in a shard is larger than the number of
+GOST standards, while citations still point to the same file.
+
+### PostgreSQL settings for a large graph
+
+The graph is stored in three tables (`rustrag_graph_entity`,
+`rustrag_graph_occurrence`, `rustrag_graph_relation`) with indexes on
+`(workspace, key)`, `(workspace, name)`, `(workspace, src|tgt)` and
+`(workspace, ord)`:
+
+- saves run in batches of 2,000 rows inside one transaction, without giant
+  requests — the Neo4j timeouts on large documents no longer occur;
+- 30 million occurrence rows and tens of millions of relations are a normal
+  size for PostgreSQL; memory is bounded by the page cache, not the graph size;
+- the backend is selected by the `--graph-url` scheme: `postgres://…` for
+  PostgreSQL, `http://…` for Neo4j. The marker in `meta.json` is
+  `graph_store`.
+
+## Queries
+
+WebUI: `http://127.0.0.1:18080/` (or `/webui/`).
+
+`/query` API:
+
+```powershell
 $body = @{
-  text = "The tenant must pay rent no later than the fifth day of each month."
-  file_source = "lease.txt"
+  query  = "What applies to steel under GOST 5949-75?"
+  mode   = "mix"
+  # Budget for the 16k Gemma window; lower it for larger graphs.
+  max_total_tokens    = 6000
+  max_entity_tokens   = 1500
+  max_relation_tokens = 2500
 } | ConvertTo-Json -Compress
-[IO.File]::WriteAllText("$PWD\ingest.json", $body, (New-Object Text.UTF8Encoding($false)))
-curl.exe -s -X POST http://127.0.0.1:18080/documents/text -H "Content-Type: application/json" --data-binary "@$PWD\ingest.json"
-
-# File
-curl.exe -s -X POST http://127.0.0.1:18080/documents/upload -F "file=@C:\docs\lease.txt"
-
-# Processing status (track_id from the response above)
-$track = "track-..."
-curl.exe -s "http://127.0.0.1:18080/documents/track_status/$track"
-
-# Question
-$body = @{ query = "When must the tenant pay rent?"; mode = "mix" } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText("$PWD\query.json", $body, (New-Object Text.UTF8Encoding($false)))
-curl.exe -s -X POST http://127.0.0.1:18080/query -H "Content-Type: application/json" --data-binary "@$PWD\query.json"
+curl.exe -s -X POST http://127.0.0.1:18080/query `
+  -H "Content-Type: application/json" `
+  -H "RUSTRAG-WORKSPACE: gost" --data-binary "@$PWD\query.json"
 ```
 
-Documents are processed in the background. With an LLM configured, entities and
-relations are extracted from each chunk, then chunks, entities and relations are
-embedded through FRIDA. Vectors are stored in the Qdrant collection
-`rustrag_docs`; the remaining records stay in the workspace volume.
+The scoped endpoint `/workspaces/{name}/query` returns only the retrieval
+result (`bm25`, `retrieval`, `context`) without generating an answer.
 
-## Endpoint overrides
+## External application with the OpenAI API
+
+RustRAG does not serve `/v1/chat/completions` itself; the `rustrag-openai`
+gateway does.
+
+| Field | Value |
+|---|---|
+| Base URL | `http://<host>:18083/v1` |
+| API key | any (`sk-rustrag`) unless `BRIDGE_API_KEY` is set |
+| Model | `rustrag` (workspace `gost`), `rustrag:<workspace>` or a workspace name |
 
 ```powershell
-$env:RUSTRAG_QDRANT_URL = "http://qdrant:6333"
-$env:RUSTRAG_EMBEDDING_URL = "http://host.docker.internal:18082/v1"
-$env:RUSTRAG_LLM_BASE_URL = "http://host.docker.internal:18081/v1"
-$env:RUSTRAG_MODELS_NETWORK = "sdrag-real-models_default"
-docker compose -f deploy/compose.yml up -d
+$body = @{
+  model    = "rustrag:gost"
+  messages = @(@{ role = "user"; content = "What applies to steel under GOST 5949-75?" })
+} | ConvertTo-Json -Compress
+[IO.File]::WriteAllText("$PWD\openai.json", $body, (New-Object Text.UTF8Encoding($false)))
+curl.exe -s -X POST http://127.0.0.1:18083/v1/chat/completions `
+  -H "Content-Type: application/json" --data-binary "@$PWD\openai.json"
 ```
 
-If the model containers are recreated under a different compose project, set
-`RUSTRAG_MODELS_NETWORK` to the new network name or switch to
-`host.docker.internal`.
+The gateway supports stream and non-stream responses, `/v1/models`,
+`/v1/models/{id}` and the legacy `/v1/completions`. Limits: only the last
+`user` message is used; history and `system` do not affect retrieval;
+tools/vision/embeddings are not supported.
+
+If an application speaks the Ollama protocol, the gateway is not needed:
+`http://<host>:18080`, model `gemma-4-e4b`, endpoint `/api/chat`.
+
+## Verification
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\smoke.ps1
+```
+
+The smoke test checks Qdrant, PostgreSQL, the LLM, USER-bge-m3, RustRAG and the
+OpenAI gateway. It does not require indexed documents.
 
 ## Maintenance
 
 ```powershell
 docker compose -f deploy/compose.yml logs -f rustrag
-docker compose -f deploy/compose.yml down          # keeps the volume
-docker compose -f deploy/compose.yml down -v       # removes the workspaces
+docker compose -f deploy/compose.yml logs -f rustrag-postgres
+docker compose -f deploy/compose.yml down          # workspaces are kept
+docker compose -f deploy/compose.yml down -v       # removes qdrant/pg volumes
 ```
 
-Inspect the Qdrant collections:
+`down -v` does not remove `rustrag_rustrag-workspaces` — it is an external
+volume. To wipe the workspaces as well:
 
 ```powershell
-curl.exe http://127.0.0.1:6333/collections
+docker run --rm -v rustrag_rustrag-workspaces:/w alpine sh -c "rm -rf /w/*"
 ```
 
-To build another release, pass its version and checksum to the build:
+The old test volume `gost_qdrant_data` (≈88 GB) is no longer used. Remove it
+explicitly:
 
 ```powershell
-docker compose -f deploy/compose.yml build `
-  --build-arg RUSTRAG_VERSION=0.62.0 `
-  --build-arg RUSTRAG_DEB_SHA256=<sha256-of-the-deb>
+docker volume rm gost_qdrant_data
 ```
+
+## Graph
+
+The `graph` profile opens the WebUI on the PostgreSQL graph of the `gost`
+workspace:
+
+```powershell
+docker compose -f deploy/compose.yml --profile graph up -d
+```
+
+`http://127.0.0.1:18086`.

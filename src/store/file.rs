@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
-use crate::store::neo4j::Neo4jStore;
+use crate::store::graph::GraphStore;
 use crate::store::persist::{read_jsonl, read_vectors, write_atomic, write_jsonl, write_vectors};
 use crate::store::qdrant::{QdrantStore, VectorStoreConfig};
 use crate::store::records::{
@@ -127,7 +127,7 @@ impl Workspace {
         }
         if let Some(config) = stores.graph {
             let key = workspace_label(&root);
-            workspace.neo4j = Some(Neo4jStore::connect(config, &key)?);
+            workspace.graph = Some(GraphStore::connect(config, &key)?);
         }
         Ok(workspace)
     }
@@ -347,11 +347,10 @@ impl Workspace {
         }
 
         match meta.graph_store.as_deref() {
-            Some("neo4j") => {
+            Some("neo4j") | Some("postgres") => {
                 let config = stores.graph.ok_or_else(|| {
                     Error::Message(format!(
-                        "{} stores the graph in Neo4j; pass --graph-url (and \
-                         RUSTRAG_NEO4J_USER/RUSTRAG_NEO4J_PASSWORD)",
+                        "{} stores the graph in an external store; pass --graph-url",
                         root.display()
                     ))
                 })?;
@@ -359,11 +358,11 @@ impl Workspace {
                     .graph_workspace
                     .clone()
                     .unwrap_or_else(|| workspace_label(&root));
-                let store = Neo4jStore::connect(config, &key)?;
+                let store = GraphStore::connect(config, &key)?;
                 let (entities, relations) = store.load()?;
                 workspace.entities = entities;
                 workspace.relations = relations;
-                workspace.neo4j = Some(store);
+                workspace.graph = Some(store);
             }
             Some(other) => {
                 return Err(Error::Message(format!("unsupported graph store {other:?}")))
@@ -371,7 +370,7 @@ impl Workspace {
             None => {
                 if let Some(config) = stores.graph {
                     let key = workspace_label(&root);
-                    workspace.neo4j = Some(Neo4jStore::connect(config, &key)?);
+                    workspace.graph = Some(GraphStore::connect(config, &key)?);
                 }
             }
         }
@@ -399,7 +398,7 @@ impl Workspace {
         let persisted = self.persisted_assets()?;
         self.write_asset_blobs(&persisted.blobs)?;
         write_jsonl(&directory.join(ASSETS), &persisted.records)?;
-        if self.neo4j.is_some() {
+        if self.graph.is_some() {
             remove_if_present(&directory.join(ENTITIES))?;
             remove_if_present(&directory.join(RELATIONS))?;
         } else {
@@ -421,9 +420,9 @@ impl Workspace {
                 .qdrant
                 .as_ref()
                 .map(|store| store.collection().to_string()),
-            graph_store: self.neo4j.as_ref().map(|_| "neo4j".to_string()),
+            graph_store: self.graph.as_ref().map(|store| store.kind().to_string()),
             graph_workspace: self
-                .neo4j
+                .graph
                 .as_ref()
                 .map(|store| store.workspace_key().to_string()),
             info: Some(self.info()),

@@ -1,0 +1,41 @@
+# syntax=docker/dockerfile:1
+
+# Reindex-only image. It builds the current source (including the
+# `/workspaces/{name}/chunks` endpoint) so pre-chunked GOST table rows can be
+# stored without re-chunking or graph extraction. The production `rustrag`
+# service still runs the published release image.
+FROM rust:bookworm AS build
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY src ./src
+COPY data ./data
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/target \
+    cargo build --release --locked \
+    && cp target/release/rustrag /tmp/rustrag
+
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --create-home --home-dir /data --shell /usr/sbin/nologin rustrag \
+    && mkdir -p /data/workspaces /usr/share/rustrag \
+    && chown -R rustrag:rustrag /data
+
+COPY --from=build /tmp/rustrag /usr/bin/rustrag
+COPY --chmod=0755 deploy/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+COPY data/ru.lrdict.gz data/ru_context.tsv.gz data/ru_context_perceptron.tsv.gz /usr/share/rustrag/
+
+ENV RUSTRAG_DATA_DIR=/data/workspaces \
+    RUSTRAG_DEFAULT_WORKSPACE=gost
+
+USER rustrag
+EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=5 \
+    CMD curl -fsS http://127.0.0.1:8080/health >/dev/null || exit 1
+
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
+CMD ["serve", "--addr", "0.0.0.0:8080"]

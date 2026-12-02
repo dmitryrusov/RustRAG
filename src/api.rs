@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderValue};
 use axum::response::{Html, IntoResponse};
 use axum::routing::{get, post};
@@ -31,7 +31,9 @@ use crate::json::tokenizer_for;
 use crate::llm::ChatClient;
 use crate::retrieval::select::ChunkPick;
 use crate::retrieval::{RetrievalMode, RetrievalOptions, RetrievalQuery};
-use crate::store::records::{StoredChunk, StoredEntity, StoredRelation, VectorRecord};
+use crate::store::records::{
+    DocumentRecord, StoredChunk, StoredEntity, StoredRelation, VectorKind, VectorRecord, Window,
+};
 use crate::store::{
     index_document, validate_name, IndexOptions, Snapshot, Workspace, WorkspaceInfo,
     WorkspaceRegistry, WorkspaceSummary,
@@ -354,6 +356,11 @@ impl AppState {
 
 /// Build the router for `state`.
 pub fn router(state: AppState) -> Router {
+    let body_limit_mb = std::env::var("RUSTRAG_BODY_LIMIT_MB")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(64);
     Router::new()
         .merge(webui::router())
         .merge(compat::router())
@@ -363,12 +370,18 @@ pub fn router(state: AppState) -> Router {
             get(workspace_info).post(create_workspace),
         )
         .route("/workspaces/{name}/index", post(index))
+        .route("/workspaces/{name}/chunks", post(index_chunks))
+        .route("/workspaces/{name}/save", post(save_workspace))
+        .route("/workspaces/{name}/close", post(close_workspace))
         .route("/workspaces/{name}/records", post(records))
         .route("/workspaces/{name}/query", post(query))
         .route("/workspaces/{name}/chunks/{id}", get(chunk))
         .route("/workspaces/{name}/assets", get(list_assets))
         .route("/workspaces/{name}/assets/{id}", get(asset_content))
-        .layer(RequestBodyLimitLayer::new(64 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(body_limit_mb * 1024 * 1024))
+        // The `Json` extractor has its own 2 MiB default, independent of the
+        // transport layer; large pre-chunked table documents need both.
+        .layer(DefaultBodyLimit::max(body_limit_mb * 1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth::require_token,
@@ -480,6 +493,10 @@ struct IndexRequest {
     /// Use the configured LLM for extraction instead of the rule extractor.
     #[serde(default)]
     llm: Option<bool>,
+    /// Commit the generation after this document. Bulk importers set it to
+    /// `false` and call `/workspaces/{name}/save` once per batch.
+    #[serde(default = "default_true")]
+    save: bool,
 }
 
 #[derive(Serialize)]
@@ -513,6 +530,7 @@ async fn index(
     Json(request): Json<IndexRequest>,
 ) -> Result<Json<IndexResponse>, ApiError> {
     let handle = state.handle(&name).await?;
+    let save = request.save;
     let options = IndexOptions {
         strategy: request.strategy.unwrap_or_else(|| "r".into()),
         size: request.size.unwrap_or(1200),
@@ -604,7 +622,9 @@ async fn index(
             config,
             Some(vectors),
         )?;
-        workspace.save()?;
+        if save {
+            workspace.save()?;
+        }
         report.pipeline.chunks
     } else if request.llm.unwrap_or(false) {
         let client = state
@@ -626,7 +646,9 @@ async fn index(
         ensure_local_workspace(&workspace)?;
         let report =
             crate::pipeline::llm::commit(&mut workspace, prepared, &state.analyzer, base_config)?;
-        workspace.save()?;
+        if save {
+            workspace.save()?;
+        }
         report.pipeline.chunks
     } else {
         let mut workspace = handle.write().await;
@@ -652,7 +674,9 @@ async fn index(
                 &options,
             )?
         };
-        workspace.save()?;
+        if save {
+            workspace.save()?;
+        }
         chunks
     };
     let workspace = handle.read().await;
@@ -665,6 +689,244 @@ async fn index(
         relations: info.relations,
         vectors: info.vectors,
     }))
+}
+
+#[derive(Deserialize)]
+struct ChunkInput {
+    text: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    section: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChunksRequest {
+    source: String,
+    #[serde(default)]
+    metadata: DocumentMeta,
+    chunks: Vec<ChunkInput>,
+    /// Run LLM extraction over the provided chunks without re-chunking.
+    ///
+    /// The table rows keep the exact boundaries produced by the HTML chunker;
+    /// entities and relations point at those chunk ids.
+    #[serde(default)]
+    llm: bool,
+    /// Commit the generation after this request. Bulk importers set it to
+    /// `false` and call `/workspaces/{name}/save` once per batch.
+    #[serde(default = "default_true")]
+    save: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Index pre-chunked text without re-chunking or graph extraction.
+///
+/// The GOST importer uses this endpoint so table rows keep their exact
+/// boundaries: the release pipeline would otherwise merge them into larger
+/// chunks. Each input text becomes one stored chunk, is analyzed for BM25, and
+/// is embedded with the configured provider; entities and relations stay empty.
+async fn index_chunks(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    Json(request): Json<ChunksRequest>,
+) -> Result<Json<IndexResponse>, ApiError> {
+    let handle = state.handle(&name).await?;
+    let embedder = state
+        .embedder
+        .as_ref()
+        .ok_or_else(|| ApiError::bad_request("embedding provider is not configured"))?;
+    let binding = format!(
+        "{}:{}",
+        embedder.config().kind.as_str(),
+        embedder.config().model
+    );
+    let (existing_dimension, existing_binding) = {
+        let workspace = handle.read().await;
+        (
+            workspace.embedding_dimensions(),
+            workspace
+                .pipeline_config()
+                .and_then(|config| config.embedding_binding),
+        )
+    };
+    if let Some(existing) = existing_binding {
+        if existing != binding {
+            return Err(ApiError::bad_request(format!(
+                "workspace vectors were produced by {existing}, not {binding}; \
+                 re-index it or point the provider at the same model"
+            )));
+        }
+    } else if existing_dimension.is_some() {
+        return Err(ApiError::bad_request(
+            "workspace has local or migrated vectors; provider indexing needs an \
+             empty workspace so the vector spaces are not mixed",
+        ));
+    }
+
+    let window = Window::from_meta(&request.metadata);
+    let code = request.metadata.code.clone();
+    let mut joined = String::new();
+    let mut texts = Vec::new();
+    let mut chunks = Vec::new();
+    for input in request.chunks {
+        let ChunkInput { text, id, section } = input;
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let id = id.unwrap_or_else(|| crate::content_id(text, "chunk-"));
+        let analysis = state.analyzer.analyze(text, code.as_deref());
+        if !joined.is_empty() {
+            joined.push_str("\n\n");
+        }
+        joined.push_str(text);
+        texts.push(text.to_string());
+        chunks.push(StoredChunk {
+            id,
+            document_id: String::new(),
+            content: text.to_string(),
+            file_path: request.source.clone(),
+            window,
+            shared: false,
+            document_ids: Vec::new(),
+            terms: analysis.body,
+            keywords: analysis.keywords,
+            content_headings: section,
+        });
+    }
+    if chunks.is_empty() {
+        return Err(ApiError::bad_request("the request has no non-empty chunks"));
+    }
+
+    let document = DocumentRecord {
+        id: crate::content_id(&joined, "doc-"),
+        source: request.source.clone(),
+        content_hash: crate::content_id(&joined, ""),
+        work: request.metadata.work.clone(),
+        code: code.clone(),
+        window,
+        declared_to: request.metadata.valid_to,
+    };
+    for chunk in &mut chunks {
+        chunk.document_id = document.id.clone();
+    }
+
+    let prepared = if request.llm {
+        let client = state.llm.as_ref().ok_or_else(|| {
+            ApiError::bad_request("LLM extraction was requested, but no LLM is configured")
+        })?;
+        let extract_config = crate::pipeline::PipelineConfig::new(true, 0)
+            .with_llm_concurrency(state.llm_concurrency)
+            .with_gleaning(state.gleaning);
+        let (extractions, llm_chunks, fallback_chunks, errors) =
+            crate::pipeline::llm::extract_chunks(&chunks, code.as_deref(), &extract_config, client)
+                .await?;
+        crate::pipeline::llm::LlmPrepared {
+            document,
+            chunks,
+            extractions,
+            llm_chunks,
+            fallback_chunks,
+            errors,
+        }
+    } else {
+        crate::pipeline::llm::LlmPrepared {
+            document,
+            chunks,
+            extractions: Vec::new(),
+            llm_chunks: 0,
+            fallback_chunks: 0,
+            errors: Vec::new(),
+        }
+    };
+
+    let vectors = if request.llm {
+        crate::pipeline::embed_prepared(&prepared, embedder).await?
+    } else {
+        let vectors = embedder.embed(&texts).await?;
+        prepared
+            .chunks
+            .iter()
+            .zip(vectors)
+            .map(|(chunk, vector)| VectorRecord {
+                kind: VectorKind::Chunk,
+                id: chunk.id.clone(),
+                vector,
+            })
+            .collect()
+    };
+    let dimension = vectors
+        .first()
+        .map(|record| record.vector.len())
+        .filter(|dimension| *dimension > 0)
+        .ok_or_else(|| ApiError::bad_request("the embedding provider returned no vectors"))?;
+    if let Some(existing) = existing_dimension {
+        if existing != dimension {
+            return Err(ApiError::bad_request(format!(
+                "workspace vectors have dimension {existing}, provider returned {dimension}; \
+                 use a new workspace or the same model"
+            )));
+        }
+    }
+    let config = crate::pipeline::PipelineConfig::new(request.llm, dimension)
+        .with_llm_concurrency(state.llm_concurrency)
+        .with_gleaning(state.gleaning)
+        .with_embedding_binding(Some(binding));
+    let mut workspace = handle.write().await;
+    let report = crate::pipeline::llm::commit_with_vectors(
+        &mut workspace,
+        prepared,
+        &state.analyzer,
+        config,
+        Some(vectors),
+    )?;
+    if request.save {
+        workspace.save()?;
+    }
+    drop(workspace);
+    let info = handle.read().await.info();
+    Ok(Json(IndexResponse {
+        chunks: report.pipeline.chunks,
+        documents: info.documents,
+        total_chunks: info.chunks,
+        entities: info.entities,
+        relations: info.relations,
+        vectors: info.vectors,
+    }))
+}
+
+/// Commit a workspace generation after a bulk chunk import.
+async fn save_workspace(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<InfoResponse>, ApiError> {
+    let handle = state.handle(&name).await?;
+    let workspace = handle.write().await;
+    workspace.save()?;
+    let info = workspace.info();
+    Ok(Json(InfoResponse {
+        name,
+        documents: info.documents,
+        chunks: info.chunks,
+        entities: info.entities,
+        relations: info.relations,
+        vectors: info.vectors,
+        earliest: info.earliest.map(|date| date.to_string()),
+        latest: info.latest.map(|date| date.to_string()),
+    }))
+}
+
+/// Drop a workspace handle so a bulk importer can free its in-memory chunks.
+async fn close_workspace(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.handles.write().await.remove(&name);
+    state.visible.invalidate(&name);
+    Ok(Json(serde_json::json!({ "closed": name })))
 }
 
 #[derive(Deserialize, Default)]

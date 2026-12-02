@@ -78,74 +78,17 @@ pub async fn prepare(
     client: &ChatClient,
 ) -> Result<LlmPrepared> {
     let (document, chunks) = chunk_document(text, source, meta, analyzer, options)?;
-    let mut extractions = vec![ChunkExtraction::default(); chunks.len()];
-    let mut llm_chunks = 0;
-    let mut fallback_chunks = 0;
-    let mut errors = Vec::new();
-
-    if config.extract && !chunks.is_empty() {
-        let concurrency = config.llm_concurrency.clamp(1, 32);
-        let gate = Arc::new(Semaphore::new(concurrency));
-        let mut tasks = JoinSet::new();
-        for (index, chunk) in chunks.iter().enumerate() {
-            let permit =
-                gate.clone().acquire_owned().await.map_err(|error| {
-                    Error::Message(format!("LLM concurrency gate closed: {error}"))
-                })?;
-            let client = client.clone();
-            let id = chunk.id.clone();
-            let file_path = chunk.file_path.clone();
-            let content = chunk.content.clone();
-            let code = document.code.clone();
-            tasks.spawn(async move {
-                let _permit = permit;
-                let answer = client.extract(&content, code.as_deref()).await;
-                (index, id, file_path, content, code, answer)
-            });
-        }
-        let mut results = Vec::with_capacity(chunks.len());
-        while let Some(joined) = tasks.join_next().await {
-            let joined = joined
-                .map_err(|error| Error::Message(format!("LLM extraction task failed: {error}")))?;
-            results.push(joined);
-        }
-        results.sort_unstable_by_key(|(index, ..)| *index);
-        for (index, id, file_path, content, code, answer) in results {
-            match answer {
-                Ok(answer) => {
-                    let parsed = process_json_extraction_from_text(&answer, &id, 0, &file_path);
-                    if parsed.is_empty() {
-                        fallback_chunks += 1;
-                        extractions[index] = extract_chunk(&content, code.as_deref());
-                    } else {
-                        let mut extraction = convert(parsed);
-                        if config.gleaning {
-                            match client.glean(&content, &answer, code.as_deref()).await {
-                                Ok(second) => {
-                                    let extra = process_json_extraction_from_text(
-                                        &second, &id, 0, &file_path,
-                                    );
-                                    if !extra.is_empty() {
-                                        merge_extraction(&mut extraction, convert(extra));
-                                    }
-                                }
-                                Err(error) => {
-                                    errors.push(format!("{id} gleaning: {error}"));
-                                }
-                            }
-                        }
-                        llm_chunks += 1;
-                        extractions[index] = extraction;
-                    }
-                }
-                Err(error) => {
-                    fallback_chunks += 1;
-                    errors.push(format!("{id}: {error}"));
-                    extractions[index] = extract_chunk(&content, code.as_deref());
-                }
-            }
-        }
-    }
+    let (extractions, llm_chunks, fallback_chunks, errors) = if config.extract && !chunks.is_empty()
+    {
+        extract_chunks(&chunks, document.code.as_deref(), &config, client).await?
+    } else {
+        (
+            vec![ChunkExtraction::default(); chunks.len()],
+            0,
+            0,
+            Vec::new(),
+        )
+    };
 
     Ok(LlmPrepared {
         document,
@@ -155,6 +98,115 @@ pub async fn prepare(
         fallback_chunks,
         errors,
     })
+}
+
+/// Extract every provided chunk through the provider, falling back to rules.
+///
+/// The returned vector is in chunk order. The tuple is
+/// `(extractions, llm_chunks, fallback_chunks, errors)`.
+///
+/// Chunks are sent with at most [`PipelineConfig::llm_concurrency`] requests in
+/// flight; the optional gleaning pass uses the same gate and runs concurrently
+/// per chunk instead of serially after the first pass.
+///
+/// This is the pre-chunked counterpart of [`prepare`]: callers that must keep
+/// exact chunk boundaries (for example table rows with merged cells) pass the
+/// stored chunks instead of letting RustRAG re-chunk a joined document.
+///
+/// # Errors
+///
+/// A task join failure. Provider errors are not fatal: they fall back to the
+/// rule extractor and are reported per chunk.
+pub async fn extract_chunks(
+    chunks: &[StoredChunk],
+    code: Option<&str>,
+    config: &PipelineConfig,
+    client: &ChatClient,
+) -> Result<(Vec<ChunkExtraction>, usize, usize, Vec<String>)> {
+    let mut extractions = vec![ChunkExtraction::default(); chunks.len()];
+    let mut llm_chunks = 0;
+    let mut fallback_chunks = 0;
+    let mut errors = Vec::new();
+    if chunks.is_empty() {
+        return Ok((extractions, llm_chunks, fallback_chunks, errors));
+    }
+
+    let concurrency = config.llm_concurrency.clamp(1, 32);
+    let gate = Arc::new(Semaphore::new(concurrency));
+    let mut tasks = JoinSet::new();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let permit = gate
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|error| Error::Message(format!("LLM concurrency gate closed: {error}")))?;
+        let client = client.clone();
+        let id = chunk.id.clone();
+        let file_path = chunk.file_path.clone();
+        let content = chunk.content.clone();
+        let code = code.map(str::to_string);
+        tasks.spawn(async move {
+            let _permit = permit;
+            let answer = client.extract(&content, code.as_deref()).await;
+            (index, id, file_path, content, code, answer)
+        });
+    }
+    let mut results = Vec::with_capacity(chunks.len());
+    while let Some(joined) = tasks.join_next().await {
+        let joined = joined
+            .map_err(|error| Error::Message(format!("LLM extraction task failed: {error}")))?;
+        results.push(joined);
+    }
+    results.sort_unstable_by_key(|(index, ..)| *index);
+    // The second pass is independent per chunk, so it runs through the same
+    // concurrency gate instead of one request at a time: a serial gleaning
+    // loop left the provider idle and dominated batch time.
+    let mut glean_tasks = JoinSet::new();
+    for (index, id, file_path, content, code, answer) in results {
+        match answer {
+            Ok(answer) => {
+                let parsed = process_json_extraction_from_text(&answer, &id, 0, &file_path);
+                if parsed.is_empty() {
+                    fallback_chunks += 1;
+                    extractions[index] = extract_chunk(&content, code.as_deref());
+                } else {
+                    extractions[index] = convert(parsed);
+                    llm_chunks += 1;
+                    if config.gleaning {
+                        let permit = gate.clone().acquire_owned().await.map_err(|error| {
+                            Error::Message(format!("LLM concurrency gate closed: {error}"))
+                        })?;
+                        let client = client.clone();
+                        glean_tasks.spawn(async move {
+                            let _permit = permit;
+                            let second = client.glean(&content, &answer, code.as_deref()).await;
+                            (index, id, file_path, second)
+                        });
+                    }
+                }
+            }
+            Err(error) => {
+                fallback_chunks += 1;
+                errors.push(format!("{id}: {error}"));
+                extractions[index] = extract_chunk(&content, code.as_deref());
+            }
+        }
+    }
+    while let Some(joined) = glean_tasks.join_next().await {
+        let (index, id, file_path, second) =
+            joined.map_err(|error| Error::Message(format!("LLM gleaning task failed: {error}")))?;
+        match second {
+            Ok(second) => {
+                let extra = process_json_extraction_from_text(&second, &id, 0, &file_path);
+                if !extra.is_empty() {
+                    merge_extraction(&mut extractions[index], convert(extra));
+                }
+            }
+            Err(error) => errors.push(format!("{id} gleaning: {error}")),
+        }
+    }
+
+    Ok((extractions, llm_chunks, fallback_chunks, errors))
 }
 
 /// Insert a prepared document and return the counts.

@@ -210,11 +210,64 @@ pub(super) async fn popular_labels(
     Ok(Json(json!(names)))
 }
 
+const SEARCH_STOPWORDS: &[&str] = &[
+    "сталь",
+    "стали",
+    "сталью",
+    "сплав",
+    "сплава",
+    "сплавов",
+    "марка",
+    "марки",
+    "марок",
+    "гост",
+    "стандарт",
+    "стандарта",
+];
+
+fn normalize_search(value: &str) -> String {
+    value
+        .to_lowercase()
+        .replace('ё', "е")
+        .chars()
+        .map(|character| match character {
+            'a' => 'а',
+            'b' => 'в',
+            'c' => 'с',
+            'e' => 'е',
+            'h' => 'н',
+            'k' => 'к',
+            'm' => 'м',
+            'o' => 'о',
+            'p' => 'р',
+            't' => 'т',
+            'x' => 'х',
+            'y' => 'у',
+            other => other,
+        })
+        .collect()
+}
+
+fn search_tokens(query: &str) -> Vec<String> {
+    let normalized = normalize_search(query);
+    let tokens: Vec<String> = normalized
+        .split(|character: char| !character.is_alphanumeric() && character != '-')
+        .filter(|token| token.len() >= 2 && !SEARCH_STOPWORDS.contains(token))
+        .map(str::to_string)
+        .collect();
+    if tokens.is_empty() {
+        vec![normalized]
+    } else {
+        tokens
+    }
+}
+
 pub(super) async fn search_labels(
     State(state): State<AppState>,
     Query(request): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let query = request.get("q").cloned().unwrap_or_default().to_lowercase();
+    let query = normalize_search(&request.get("q").cloned().unwrap_or_default());
+    let tokens = search_tokens(&query);
     let limit = request
         .get("limit")
         .and_then(|value| value.parse::<usize>().ok())
@@ -222,15 +275,36 @@ pub(super) async fn search_labels(
         .clamp(1, 100);
     let workspace = workspace(&state).await?;
     let workspace = workspace.read().await;
-    let mut names: Vec<String> = workspace
+    let mut scored: Vec<(u8, String)> = workspace
         .entities()
         .iter()
         .filter(|entity| entity.window.is_valid_on(today()))
-        .map(|entity| entity.name.clone())
-        .filter(|name| name.to_lowercase().contains(&query))
+        .filter_map(|entity| {
+            let name = normalize_search(&entity.name);
+            let matched = tokens
+                .iter()
+                .filter(|token| name.contains(token.as_str()))
+                .count();
+            if matched == 0 {
+                return None;
+            }
+            let rank = if name == query {
+                0
+            } else if tokens.iter().all(|token| name.contains(token.as_str())) {
+                1
+            } else {
+                2
+            };
+            Some((rank, entity.name.clone()))
+        })
         .collect();
-    names.sort();
-    names.truncate(limit);
+    scored.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    scored.dedup_by(|left, right| left.1 == right.1);
+    let names: Vec<String> = scored
+        .into_iter()
+        .map(|(_, name)| name)
+        .take(limit)
+        .collect();
     Ok(Json(json!(names)))
 }
 

@@ -148,18 +148,17 @@ fn remove_external(
 ) -> Result<(Option<String>, Option<String>)> {
     let graph_workspace = match markers.graph_store {
         None => None,
-        Some("neo4j") => {
+        Some("neo4j") | Some("postgres") => {
             let config = stores.graph.ok_or_else(|| {
                 Error::Message(format!(
-                    "`{}` stores the graph in Neo4j; pass --graph-url (and \
-                     RUSTRAG_NEO4J_USER/RUSTRAG_NEO4J_PASSWORD)",
+                    "`{}` stores the graph in an external store; pass --graph-url",
                     markers.label
                 ))
             })?;
             let key = markers
                 .graph_workspace
                 .unwrap_or(markers.default_graph_workspace);
-            Workspace::delete_graph(config, key)?;
+            Workspace::delete_graph_with(config, key)?;
             Some(key.to_string())
         }
         Some(other) => return Err(Error::Message(format!("unsupported graph store {other:?}"))),

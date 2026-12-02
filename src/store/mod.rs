@@ -18,11 +18,14 @@
 mod blobs;
 pub mod delete;
 pub mod file;
+mod graph;
+mod graph_keys;
 pub mod ingest;
 pub mod maintenance;
 mod neo4j;
 pub mod persist;
 mod postgres;
+mod postgres_graph;
 mod qdrant;
 pub mod records;
 pub mod registry;
@@ -34,7 +37,7 @@ pub mod workspace;
 pub struct StoreConfigs<'a> {
     /// Qdrant vector store.
     pub vectors: Option<&'a VectorStoreConfig>,
-    /// Neo4j graph store.
+    /// External graph store (Neo4j or PostgreSQL).
     pub graph: Option<&'a GraphStoreConfig>,
 }
 

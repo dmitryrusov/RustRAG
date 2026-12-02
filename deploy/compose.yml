@@ -1,46 +1,171 @@
 name: rustrag
 
-# RustRAG runs from the published 0.62.0 release image and talks to services
-# that are already running on this machine:
+# Полное окружение RustRAG в одном compose-файле:
 #
-#   llm / embed  — the `sdrag-real-models` compose stack
-#                  (llama.cpp + Gemma 4 E4B, FRIDA-Embeddings-V2-2B)
-#   qdrant       — the running Qdrant instance on the host, port 6333
+#   qdrant   — Qdrant в compose, НОВЫЙ пустой том под полный корпус.
+#   postgres — PostgreSQL: граф воркспейсов (сущности, occurrence, связи).
+#   llm      — Gemma 4 E4B (GGUF Q4_K_M) на llama.cpp, OpenAI-совместимый API.
+#   embed    — USER-bge-m3 (dense 1024) на CUDA, /v1/embeddings.
+#   rustrag  — приложение (релизный образ 0.63.0), WebUI + REST.
+#   openai   — OpenAI-совместимый шлюз для внешних приложений.
 #
 # Start:  docker compose -f deploy/compose.yml up -d --build
 # Stop:   docker compose -f deploy/compose.yml down
 #
-# Override any endpoint with an environment variable, for example:
+# Переопределения:
 #   $env:RUSTRAG_QDRANT_URL = "http://qdrant:6333"
-#   $env:RUSTRAG_EMBEDDING_URL = "http://host.docker.internal:18082/v1"
+#   $env:RUSTRAG_GRAPH_URL   = "postgres://postgres:rustrag-pg@postgres:5432/rustrag"
+#   $env:RUSTRAG_WORKSPACE   = "gost"
+#   $env:PG_PASSWORD         = "rustrag-pg"
+#   $env:RUSTRAG_EMBEDDING_URL = "http://embed:8000/v1"
+#   $env:RUSTRAG_LLM_BASE_URL  = "http://llm:8080/v1"
 
 services:
+  # Векторное хранилище. Том новый и пустой: старый gost-qdrant был тестовым,
+  # его данные не переносятся. Полный корпус индексируется заново.
+  # Для очистки: docker compose down -v (удалит qdrant-data, pg-data).
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: rustrag-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    networks:
+      - default
+
+  # Графовое хранилище: PostgreSQL. Occurrence-записи и связи — обычные
+  # таблицы с индексами по (workspace, key) и (workspace, name); сохранение
+  # идёт батчами, без гигантских транзакций.
+  postgres:
+    image: pgvector/pgvector:pg18
+    container_name: rustrag-postgres
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:55432:5432"
+    environment:
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-rustrag-pg}
+      POSTGRES_DB: rustrag
+    volumes:
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rustrag"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    networks:
+      - default
+
+  # LLM: Gemma 4 E4B Q4_K_M (GGUF скопирован в том rustrag-gemma).
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: rustrag-llm
+    restart: unless-stopped
+    gpus: all
+    command:
+      - -m
+      - /models/gemma-4-E4B-it-Q4_K_M.gguf
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8080"
+      - -c
+      - "16384"
+      - -np
+      - "4"
+      - --jinja
+      - --reasoning
+      - "off"
+    volumes:
+      # Модель лежит в нативном docker-томе: bind-mount с Windows (9p) вешает
+      # чтение 5-гигабайтного GGUF.
+      - models-gemma:/models:ro
+    ports:
+      - "127.0.0.1:18081:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 120s
+    networks:
+      - default
+
+  # Эмбеддинги: USER-bge-m3 (deepvk), 1024 dims, OpenAI-совместимый /v1.
+  embed:
+    build:
+      context: ../../standartdatarag/harness/real_models
+      dockerfile: Dockerfile
+    image: sdrag-frida-embed:latest
+    container_name: rustrag-embed
+    restart: unless-stopped
+    gpus: all
+    environment:
+      MODEL_DIR: /models/user
+      MODEL_ID: user-bge-m3
+      BATCH: "16"
+      NORMALIZE: "1"
+      DEVICE: cuda
+    volumes:
+      # USER-bge-m3 скопирована в нативный том по той же причине (см. llm).
+      - models-user:/models/user:ro
+    ports:
+      - "127.0.0.1:18082:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 180s
+    networks:
+      - default
+
   rustrag:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
       args:
-        RUSTRAG_VERSION: "0.62.0"
-    image: rustrag:0.62.0
+        RUSTRAG_VERSION: "0.63.0"
+        RUSTRAG_DEB_SHA256: ${RUSTRAG_DEB_SHA256:-}
+    image: rustrag:0.63.0
     container_name: rustrag
     restart: unless-stopped
     ports:
       - "18080:8080"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      llm:
+        condition: service_healthy
+      embed:
+        condition: service_healthy
     environment:
       RUSTRAG_DATA_DIR: /data/workspaces
-      RUSTRAG_DEFAULT_WORKSPACE: docs
-      # FRIDA-Embeddings-V2-2B (OpenAI-compatible /v1/embeddings, 2048 dims).
+      # Чистый воркспейс под новый индекс полного корпуса. Создаётся
+      # entrypoint'ом при первом старте с Qdrant и PostgreSQL.
+      RUSTRAG_DEFAULT_WORKSPACE: ${RUSTRAG_WORKSPACE:-gost}
+      # Граф: PostgreSQL, учётные данные в --graph-url.
+      # USER-bge-m3 (OpenAI-compatible /v1/embeddings, 1024 dims).
       RUSTRAG_EMBEDDING_URL: ${RUSTRAG_EMBEDDING_URL:-http://embed:8000/v1}
-      RUSTRAG_EMBEDDING_MODEL: ${RUSTRAG_EMBEDDING_MODEL:-frida-v2-2b}
-      RUSTRAG_EMBEDDING_DIM: ${RUSTRAG_EMBEDDING_DIM:-2048}
-      RUSTRAG_EMBEDDING_BATCH: "8"
+      RUSTRAG_EMBEDDING_MODEL: ${RUSTRAG_EMBEDDING_MODEL:-user-bge-m3}
+      RUSTRAG_EMBEDDING_DIM: ${RUSTRAG_EMBEDDING_DIM:-1024}
+      RUSTRAG_EMBEDDING_BATCH: "16"
       RUSTRAG_EMBEDDING_TIMEOUT: "300"
       # Gemma 4 E4B on llama.cpp (OpenAI-compatible /v1/chat/completions).
       RUSTRAG_LLM_BASE_URL: ${RUSTRAG_LLM_BASE_URL:-http://llm:8080/v1}
       RUSTRAG_LLM_MODEL: ${RUSTRAG_LLM_MODEL:-gemma-4-e4b}
       RUSTRAG_LLM_KIND: openai
-      RUSTRAG_LLM_TIMEOUT_SECS: "300"
-      RUSTRAG_LLM_MAX_TOKENS: "1024"
       # Approximate candidates from Qdrant on the query path.
       RUSTRAG_QDRANT_ANN: "1"
     command:
@@ -48,25 +173,167 @@ services:
       - --addr
       - 0.0.0.0:8080
       - --vector-url
-      - ${RUSTRAG_QDRANT_URL:-http://host.docker.internal:6333}
+      - ${RUSTRAG_QDRANT_URL:-http://qdrant:6333}
       - --vector-prefix
       - rustrag
+      - --vector-ann
+      - --vector-ann-limit
+      - "256"
+      - --graph-url
+      - ${RUSTRAG_GRAPH_URL:-postgres://postgres:rustrag-pg@postgres:5432/rustrag}
       - --llm-concurrency
       - "1"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - --llm-timeout
+      - "300"
+      - --llm-max-tokens
+      - "1024"
     security_opt:
       - no-new-privileges:true
     volumes:
       - rustrag-workspaces:/data/workspaces
     networks:
       - default
-      - models
 
-networks:
-  models:
-    external: true
-    name: ${RUSTRAG_MODELS_NETWORK:-sdrag-real-models_default}
+  # OpenAI-совместимый шлюз: внешние приложения, которые умеют только
+  # /v1/chat/completions, ходят сюда, а шлюз переводит запрос в RustRAG /query.
+  # Base URL для приложения: http://<host>:18083/v1
+  openai-bridge:
+    image: python:3.12-alpine
+    container_name: rustrag-openai
+    restart: unless-stopped
+    command:
+      - python
+      - -u
+      - /app/openai_bridge.py
+    depends_on:
+      rustrag:
+        condition: service_healthy
+    environment:
+      RUSTRAG_URL: http://rustrag:8080
+      RUSTRAG_WORKSPACE: ${RUSTRAG_WORKSPACE:-gost}
+      BRIDGE_MODEL: rustrag
+      BRIDGE_API_KEY: ${BRIDGE_API_KEY:-}
+      DEFAULT_MODE: mix
+      DEFAULT_TOP_K: "8"
+      DEFAULT_CHUNK_TOP_K: "8"
+      DEFAULT_MAX_TOTAL_TOKENS: "6000"
+      DEFAULT_MAX_ENTITY_TOKENS: "1500"
+      DEFAULT_MAX_RELATION_TOKENS: "2500"
+      UPSTREAM_TIMEOUT: "600"
+    volumes:
+      - ./openai_bridge.py:/app/openai_bridge.py:ro
+    ports:
+      - "18083:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+    networks:
+      - default
+
+  # Reindex-only service: current source + the pre-chunked endpoint. It writes
+  # the `gost` workspace into the same volume and Qdrant collection. Start it
+  # with `docker compose -f deploy/compose.yml --profile reindex up -d --build`.
+  rustrag-reindex:
+    profiles: ["reindex"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.reindex
+    image: rustrag-reindex:0.63.0
+    container_name: rustrag-reindex
+    restart: unless-stopped
+    ports:
+      - "18084:8080"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      embed:
+        condition: service_healthy
+      llm:
+        condition: service_healthy
+    environment:
+      RUSTRAG_DATA_DIR: /data/workspaces
+      RUSTRAG_DEFAULT_WORKSPACE: gost
+      # Граф: PostgreSQL, учётные данные в --graph-url.
+      RUSTRAG_LLM_BASE_URL: ${RUSTRAG_LLM_BASE_URL:-http://llm:8080/v1}
+      RUSTRAG_LLM_MODEL: ${RUSTRAG_LLM_MODEL:-gemma-4-e4b}
+      RUSTRAG_LLM_KIND: openai
+      RUSTRAG_EMBEDDING_URL: ${RUSTRAG_EMBEDDING_URL:-http://embed:8000/v1}
+      RUSTRAG_EMBEDDING_MODEL: ${RUSTRAG_EMBEDDING_MODEL:-user-bge-m3}
+      RUSTRAG_EMBEDDING_DIM: ${RUSTRAG_EMBEDDING_DIM:-1024}
+      RUSTRAG_EMBEDDING_BATCH: "16"
+      RUSTRAG_EMBEDDING_TIMEOUT: "600"
+      RUSTRAG_BODY_LIMIT_MB: "512"
+    command:
+      - serve
+      - --addr
+      - 0.0.0.0:8080
+      - --vector-url
+      - ${RUSTRAG_QDRANT_URL:-http://qdrant:6333}
+      - --vector-prefix
+      - rustrag
+      - --vector-ann
+      - --vector-ann-limit
+      - "256"
+      - --graph-url
+      - ${RUSTRAG_GRAPH_URL:-postgres://postgres:rustrag-pg@postgres:5432/rustrag}
+      - --llm-concurrency
+      - "4"
+      - --llm-gleaning
+      - --llm-timeout
+      - "600"
+      - --llm-max-tokens
+      - "2048"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - rustrag-workspaces:/data/workspaces
+    networks:
+      - default
+
+  # Dedicated graph UI: opens directly on the metallurgy domain graph.
+  rustrag-graph:
+    profiles: ["graph"]
+    image: rustrag:0.63.0
+    container_name: rustrag-graph
+    restart: unless-stopped
+    ports:
+      - "18086:8080"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    environment:
+      RUSTRAG_DATA_DIR: /data/workspaces
+      RUSTRAG_DEFAULT_WORKSPACE: ${RUSTRAG_GRAPH_WORKSPACE:-gost}
+      # Граф: PostgreSQL, учётные данные в --graph-url.
+    command:
+      - serve
+      - --addr
+      - 0.0.0.0:8080
+      - --vector-url
+      - ${RUSTRAG_QDRANT_URL:-http://qdrant:6333}
+      - --graph-url
+      - ${RUSTRAG_GRAPH_URL:-postgres://postgres:rustrag-pg@postgres:5432/rustrag}
+    volumes:
+      - rustrag-workspaces:/data/workspaces
+    networks:
+      - default
 
 volumes:
   rustrag-workspaces:
+    external: true
+    name: rustrag_rustrag-workspaces
+  qdrant-data:
+  pg-data:
+  models-gemma:
+    external: true
+    name: rustrag-gemma
+  models-user:
+    external: true
+    name: rustrag-user
