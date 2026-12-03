@@ -19,6 +19,12 @@ const ANN_OVERFETCH: usize = 4;
 /// Hard bound on the points decoded for one ANN query, whatever the limit.
 const ANN_MAX_FETCH: usize = 4096;
 
+/// Related chunks whose vectors are fetched for the entity/relation branches.
+///
+/// The exact path reranks a handful of chunks per group; on the candidate path
+/// every fetched vector is a network transfer, so the list is bounded.
+const ANN_RELATED_CHUNKS: usize = 512;
+
 /// In-memory view of the records visible on one date.
 pub struct Snapshot {
     /// Merged graph.
@@ -90,25 +96,31 @@ impl Workspace {
             return Ok(build_snapshot(as_of, threshold, &[], &[], &[], &[]));
         }
 
-        // The payload carries no window, so the date filter runs here. Ask for
-        // several times the requested candidates and keep what survives.
+        // The payload carries no window, so the date filter runs here. The
+        // search transfers ids only: a several-times over-fetch costs a few
+        // hundred kilobytes instead of tens of megabytes of float vectors.
         let fetch = limit.saturating_mul(ANN_OVERFETCH).min(ANN_MAX_FETCH);
-        let mut records = store.search(&unique, fetch, None)?;
-        records.retain(|record| self.record_is_visible(record, as_of));
+        let candidates = store.search_ids(&unique, fetch)?;
 
         let mut entity_names: Vec<String> = Vec::new();
-        let mut chunk_ids: HashSet<String> = HashSet::new();
-        for record in &records {
-            match record.kind {
-                VectorKind::Entity => entity_names.push(record.id.clone()),
+        let mut relation_ids: Vec<String> = Vec::new();
+        let mut chunk_ids: Vec<String> = Vec::new();
+        for candidate in candidates {
+            match candidate.kind {
                 VectorKind::Chunk => {
-                    chunk_ids.insert(record.id.clone());
+                    if self.chunk_is_visible(&candidate.id, as_of) {
+                        chunk_ids.push(candidate.id);
+                    }
                 }
-                VectorKind::Relation => {}
+                VectorKind::Entity => entity_names.push(candidate.id),
+                VectorKind::Relation => relation_ids.push(candidate.id),
             }
         }
-        entity_names.sort();
-        entity_names.dedup();
+        // The requested limit bounds every branch, so a hub entity cannot pull
+        // an unbounded neighbour set into the snapshot.
+        chunk_ids.truncate(limit);
+        entity_names.truncate(limit);
+        relation_ids.truncate(limit);
 
         let (entities, relations) = match self.graph.as_ref() {
             Some(graph) => {
@@ -140,9 +152,11 @@ impl Workspace {
         };
 
         // Chunks named by the selected entities and relations, plus the chunk
-        // candidates themselves. Their vectors are fetched by id so the local
-        // reranker works on the same data as the exact path.
-        let mut related: HashSet<String> = HashSet::new();
+        // candidates themselves. Their vectors are fetched by id in one
+        // filtered read, so the local reranker works on the same data as the
+        // exact path. The related list is bounded: the exact path reranks a
+        // handful of chunks per group, not every chunk a hub entity mentions.
+        let mut related: Vec<String> = Vec::new();
         for entity in &entities {
             related.extend(entity.source_ids.iter().cloned());
         }
@@ -150,15 +164,19 @@ impl Workspace {
             related.extend(relation.source_ids.iter().cloned());
         }
         related.retain(|id| !chunk_ids.contains(id));
-        if !related.is_empty() {
-            let extra = store.load_visible(&related)?;
-            for record in extra {
-                if record.kind == VectorKind::Chunk && self.record_is_visible(&record, as_of) {
-                    chunk_ids.insert(record.id.clone());
-                    records.push(record);
-                }
-            }
-        }
+        related.sort();
+        related.dedup();
+        related.truncate(ANN_RELATED_CHUNKS);
+        chunk_ids.extend(related);
+
+        let mut wanted: HashSet<String> = chunk_ids.iter().cloned().collect();
+        wanted.extend(entity_names.iter().cloned());
+        wanted.extend(relation_ids);
+        let records = if wanted.is_empty() {
+            Vec::new()
+        } else {
+            store.load_visible(&wanted)?
+        };
 
         let mut chunks: Vec<StoredChunk> = Vec::with_capacity(chunk_ids.len());
         for id in &chunk_ids {
@@ -180,19 +198,11 @@ impl Workspace {
         ))
     }
 
-    /// Whether the record behind a vector is in force on `as_of`.
-    fn record_is_visible(&self, record: &VectorRecord, as_of: Date) -> bool {
-        match record.kind {
-            VectorKind::Chunk => self
-                .chunk_positions
-                .get(&record.id)
-                .is_some_and(|&position| self.chunks[position].window.is_valid_on(as_of)),
-            // Graph rows are not loaded on this path. Keep the entity and
-            // relation candidates and let the keyed fetch drop the rows that
-            // are out of force: a candidate whose row is filtered out simply
-            // never reaches the graph.
-            VectorKind::Entity | VectorKind::Relation => true,
-        }
+    /// Whether the chunk behind a candidate id is in force on `as_of`.
+    fn chunk_is_visible(&self, id: &str, as_of: Date) -> bool {
+        self.chunk_positions
+            .get(id)
+            .is_some_and(|&position| self.chunks[position].window.is_valid_on(as_of))
     }
 
     fn snapshot_with_vectors(

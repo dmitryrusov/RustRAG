@@ -12,11 +12,15 @@ Candidate-scoped approximate retrieval: a query no longer costs the corpus.
   candidate entities, their one-hop relations and the neighbour entities become
   a small per-query snapshot. The cost follows the candidate limit, not the
   number of stored records.
+- The ANN search asks Qdrant for ids only and then reads the surviving vectors
+  by id, so an over-fetch costs kilobytes instead of tens of megabytes of float
+  vectors.
 - The ANN search no longer sends a visible-id whitelist (one string per chunk,
   entity and relation) to Qdrant. The date filter runs locally on a several-times
   over-fetch, so the request body stays constant at any corpus size.
 - Chunk vectors referenced by the selected entities and relations are fetched by
-  id, so vector-based related-chunk selection keeps working on the reduced set.
+  id (bounded), so vector-based related-chunk selection keeps working on the
+  reduced set.
 - Approximate views are cached per `(workspace, date)` and invalidated by
   writes, which removes the corpus-sized workspace read per query.
 - `build_snapshot` accepts an explicit record slice, which is what bounds the

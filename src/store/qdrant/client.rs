@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::VectorStoreConfig;
+use super::{Candidate, VectorStoreConfig};
 use crate::error::{Error, Result};
 use crate::ids::md5_hex;
 use crate::store::records::{VectorKind, VectorRecord};
@@ -58,14 +58,11 @@ pub(super) enum Command {
         Vec<String>,
         std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
     ),
-    /// Approximate top candidates: query vectors, the limit per vector and an
-    /// optional payload-id whitelist (`None` searches the whole collection and
-    /// the caller applies the date filter locally).
-    Search(
+    /// Approximate top candidates without their vectors: ids and kinds only.
+    SearchIds(
         Vec<Vec<f32>>,
         usize,
-        Option<Vec<String>>,
-        std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
+        std::sync::mpsc::Sender<Result<Vec<Candidate>>>,
     ),
     /// Replace every point; `None` means the workspace has no vectors.
     Save(
@@ -175,36 +172,24 @@ impl Client {
         decode_points(&points)
     }
 
-    /// Approximate nearest-neighbour candidates for one or more query vectors.
+    /// Approximate top candidates as payload-only hits.
     ///
-    /// Every request carries the workspace payload filter (`rustrag: true`) and,
-    /// for a dated view, the visible logical ids (`match any`), so superseded
-    /// editions never consume the candidate budget. Points are de-duplicated
-    /// across query vectors and returned in stored insertion order, exactly
-    /// like [`Client::load`], which keeps local cosine tie-breaking identical.
-    async fn search(
-        &self,
-        vectors: &[Vec<f32>],
-        limit: usize,
-        ids: Option<&[String]>,
-    ) -> Result<Vec<VectorRecord>> {
+    /// The search transfers no vectors, so a large over-fetch costs a few
+    /// hundred kilobytes instead of tens of megabytes. The caller resolves the
+    /// surviving ids into vectors with one filtered read.
+    async fn search_ids(&self, vectors: &[Vec<f32>], limit: usize) -> Result<Vec<Candidate>> {
         if vectors.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        if ids.is_some_and(<[String]>::is_empty) {
-            return Ok(Vec::new());
-        }
-        let filter = match ids {
-            Some(ids) => ann_filter(ids),
-            None => workspace_filter(),
-        };
-        let mut points = Vec::new();
+        let filter = workspace_filter();
+        let mut out: Vec<Candidate> = Vec::new();
+        let mut seen = HashSet::new();
         for vector in vectors {
             let body = json!({
                 "vector": vector,
                 "limit": limit,
                 "with_payload": true,
-                "with_vector": true,
+                "with_vector": false,
                 "filter": filter,
             });
             let response = match self
@@ -217,17 +202,22 @@ impl Client {
             let result = response
                 .get("result")
                 .ok_or_else(|| Error::Message("qdrant: search response has no result".into()))?;
-            if let Some(page) = result.as_array() {
-                points.extend(page.iter().cloned());
+            let Some(page) = result.as_array() else {
+                continue;
+            };
+            for point in page {
+                let state = decode_state(point)?;
+                if seen.insert((kind_str(state.kind), state.id.clone())) {
+                    out.push(Candidate {
+                        kind: state.kind,
+                        id: state.id,
+                        ord: state.ord,
+                    });
+                }
             }
         }
-        let mut decoded = decode_points(&points)?;
-        let mut seen = std::collections::HashSet::new();
-        decoded.retain(|(_, record)| seen.insert((kind_str(record.kind), record.id.clone())));
-        // The local reranker breaks ties by insertion order, so restore the
-        // stored `ord` after the union of score-ordered search pages.
-        decoded.sort_by_key(|(ord, _)| *ord);
-        Ok(decoded.into_iter().map(|(_, record)| record).collect())
+        out.sort_by_key(|candidate| candidate.ord);
+        Ok(out)
     }
 
     async fn save(&self, vectors: &[VectorRecord], dimension: Option<usize>) -> Result<()> {
@@ -590,12 +580,8 @@ fn worker(url: String, api_key: Option<String>, collection: String, rx: Receiver
             Command::LoadFiltered(ids, reply) => {
                 let _ = reply.send(runtime.block_on(client.load_filtered(&ids)));
             }
-            Command::Search(vectors, limit, ids, reply) => {
-                let _ = reply.send(runtime.block_on(client.search(
-                    &vectors,
-                    limit,
-                    ids.as_deref(),
-                )));
+            Command::SearchIds(vectors, limit, reply) => {
+                let _ = reply.send(runtime.block_on(client.search_ids(&vectors, limit)));
             }
             Command::Save(vectors, dimension, reply) => {
                 let _ = reply.send(runtime.block_on(client.save(&vectors, dimension)));
@@ -616,7 +602,7 @@ fn reject(command: Command, message: &str) {
         Command::LoadFiltered(_, reply) => {
             let _ = reply.send(Err(error()));
         }
-        Command::Search(_, _, _, reply) => {
+        Command::SearchIds(_, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::Save(_, _, reply) => {
@@ -718,19 +704,6 @@ fn vector_hash(record: &VectorRecord) -> String {
     md5_hex(&bytes)
 }
 
-/// Filter for an ANN candidate search.
-///
-/// Only workspace points (`rustrag: true`) participate. The visible logical ids
-/// are added for a dated query so closed editions do not consume candidates;
-/// the collection schema has no separate `workspace` payload field.
-fn ann_filter(ids: &[String]) -> Value {
-    json!({
-        "must": [
-            { "key": "rustrag", "match": { "value": true } },
-            { "key": "id", "match": { "any": ids } }
-        ]
-    })
-}
 
 /// Decode scroll or search points into records, ordered by payload `ord`.
 fn decode_points(points: &[Value]) -> Result<Vec<(u64, VectorRecord)>> {

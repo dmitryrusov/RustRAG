@@ -1,10 +1,11 @@
 //! Offline contract test for the opt-in Qdrant ANN candidate path.
 //!
-//! The mock implements `/points/search` and counts `/points/scroll` calls, so
-//! the test proves that a query opened with `ann = true` never scrolls the
-//! collection, that the search request carries only the workspace filter (the
-//! visible-id list would be corpus-sized) and that the date filter is applied
-//! locally to the candidates. No Qdrant server is required.
+//! The mock implements `/points/search` and `/points/scroll`, so the test
+//! proves that a query opened with `ann = true` asks for ids only (the vectors
+//! of all visible points would be tens of megabytes), carries only the
+//! workspace filter (a visible-id list would be corpus-sized), applies the date
+//! filter locally and then reads the surviving vectors by id. No Qdrant server
+//! is required.
 
 use std::fs;
 use std::path::PathBuf;
@@ -48,9 +49,46 @@ async fn search(
     Json(json!({ "result": result, "status": "ok", "time": 0.0 }))
 }
 
-async fn scroll(State(state): State<Shared>) -> Json<Value> {
-    state.lock().unwrap().recorded.scrolls += 1;
-    Json(json!({ "result": { "points": [], "next_page_offset": null }, "status": "ok" }))
+async fn scroll(
+    State(state): State<Shared>,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    let mut state = state.lock().unwrap();
+    state.recorded.scrolls += 1;
+    let ids: Vec<String> = body
+        .get("filter")
+        .and_then(|filter| filter.get("must"))
+        .and_then(Value::as_array)
+        .and_then(|must| {
+            must.iter()
+                .find(|clause| clause.get("key").and_then(Value::as_str) == Some("id"))
+        })
+        .and_then(|clause| clause.get("match"))
+        .and_then(|matched| matched.get("any"))
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let limit = body.get("limit").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let points: Vec<Value> = state
+        .points
+        .iter()
+        .filter(|point| {
+            point
+                .get("payload")
+                .and_then(|payload| payload.get("id"))
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.iter().any(|wanted| wanted == id))
+        })
+        .take(limit)
+        .cloned()
+        .collect();
+    Json(json!({ "result": { "points": points, "next_page_offset": null }, "status": "ok" }))
 }
 
 struct Mock {
@@ -245,7 +283,10 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
     assert!(snapshot.relations.is_empty());
 
     let recorded = mock.state.lock().unwrap();
-    assert_eq!(recorded.recorded.scrolls, 0, "ANN must not scroll");
+    assert_eq!(
+        recorded.recorded.scrolls, 1,
+        "only the surviving vectors are read, by id"
+    );
     assert_eq!(recorded.recorded.searches.len(), 1);
     assert_eq!(recorded.recorded.collections[0], collection);
     let body = &recorded.recorded.searches[0];
@@ -254,7 +295,11 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
     assert_eq!(body["limit"], json!(8));
     assert_eq!(body["vector"], json!([1.0, 0.0]));
     assert_eq!(body["with_payload"], json!(true));
-    assert_eq!(body["with_vector"], json!(true));
+    assert_eq!(
+        body["with_vector"],
+        json!(false),
+        "candidates must not transfer vectors"
+    );
     let must = body["filter"]["must"].as_array().unwrap();
     assert_eq!(
         must.len(),

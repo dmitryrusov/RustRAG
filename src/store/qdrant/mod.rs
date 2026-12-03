@@ -31,7 +31,6 @@
 
 mod client;
 
-use std::collections::HashSet;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
@@ -184,6 +183,15 @@ impl VectorStoreConfig {
     }
 }
 
+/// One approximate candidate: the point kind, its logical id and insertion
+/// order. Returned by [`QdrantStore::search_ids`] without transferring vectors.
+#[derive(Clone, Debug)]
+pub(super) struct Candidate {
+    pub(super) kind: crate::store::records::VectorKind,
+    pub(super) id: String,
+    pub(super) ord: u64,
+}
+
 /// A workspace's connection to one Qdrant collection.
 pub(super) struct QdrantStore {
     collection: String,
@@ -239,33 +247,16 @@ impl QdrantStore {
         self.ask(|reply| client::Command::LoadFiltered(ids, reply))
     }
 
-    /// Approximate top candidates for the given query vectors.
+    /// Approximate top candidates without vectors.
     ///
-    /// Each query vector is searched separately and the union is de-duplicated
-    /// and sorted by stored insertion order (`ord`), so the local cosine
-    /// reranker sees the same stable order as an exact load. `ids` restricts
-    /// the search to the visible vector ids of a dated view; `None` searches
-    /// the whole collection and the caller filters by date itself, which keeps
-    /// the request body small on a corpus whose visible-id list does not fit
-    /// in a request.
-    ///
-    /// The result is approximate and may be shorter than `limit` or shorter
-    /// than the number of visible vectors; it is never padded.
-    pub(super) fn search(
-        &self,
-        vectors: &[Vec<f32>],
-        limit: usize,
-        ids: Option<&HashSet<String>>,
-    ) -> Result<Vec<VectorRecord>> {
+    /// The over-fetch is cheap because the response carries only ids and kinds;
+    /// the caller filters by date and then reads the surviving vectors in one
+    /// filtered request.
+    pub(super) fn search_ids(&self, vectors: &[Vec<f32>], limit: usize) -> Result<Vec<Candidate>> {
         if vectors.is_empty() {
             return Ok(Vec::new());
         }
-        let ids = ids.map(|ids| {
-            let mut ids: Vec<String> = ids.iter().cloned().collect();
-            ids.sort();
-            ids
-        });
-        self.ask(|reply| client::Command::Search(vectors.to_vec(), limit, ids, reply))
+        self.ask(|reply| client::Command::SearchIds(vectors.to_vec(), limit, reply))
     }
 
     /// Reconcile the collection with `vectors`.
