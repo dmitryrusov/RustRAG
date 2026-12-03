@@ -104,6 +104,16 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
             Command::LoadVisible(as_of, reply) => {
                 let _ = reply.send(runtime.block_on(load(&pool, &workspace, Some(as_of))));
             }
+            Command::LoadNames(names, as_of, reply) => {
+                let _ = reply.send(runtime.block_on(load_names(
+                    &pool, &workspace, &names, as_of,
+                )));
+            }
+            Command::LoadIncident(names, as_of, reply) => {
+                let _ = reply.send(runtime.block_on(load_incident(
+                    &pool, &workspace, &names, as_of,
+                )));
+            }
             Command::Save(entities, relations, reply) => {
                 let _ =
                     reply.send(runtime.block_on(save(&pool, &workspace, &entities, &relations)));
@@ -122,6 +132,12 @@ fn reject(command: Command, message: &str) {
             let _ = reply.send(Err(error()));
         }
         Command::LoadVisible(_, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::LoadNames(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::LoadIncident(_, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::Save(_, _, reply) => {
@@ -233,6 +249,124 @@ async fn load(
         });
     }
     Ok((entities, relations))
+}
+
+/// Entity occurrences for the named entities only.
+///
+/// The query planner uses `rustrag_graph_occurrence_name`, so the cost is
+/// proportional to the number of names, not to the corpus. Several rows may
+/// share a name (one per document); the snapshot merges them exactly like a
+/// full load does.
+async fn load_names(
+    pool: &PgPool,
+    workspace: &str,
+    names: &[String],
+    as_of: Option<Date>,
+) -> Result<Vec<StoredEntity>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (sql, filter) = match as_of {
+        Some(date) => (
+            "select name, document_id, entity_type, description, source_ids, file_path,
+                    valid_from, valid_to
+             from rustrag_graph_occurrence
+             where workspace = $1 and name = any($2)
+               and (valid_from is null or valid_from <= $3)
+               and (valid_to is null or $3 < valid_to)
+             order by ord",
+            Some(date.to_string()),
+        ),
+        None => (
+            "select name, document_id, entity_type, description, source_ids, file_path,
+                    valid_from, valid_to
+             from rustrag_graph_occurrence
+             where workspace = $1 and name = any($2)
+             order by ord",
+            None,
+        ),
+    };
+    let mut query = sqlx::query(sql).bind(workspace).bind(names);
+    if let Some(filter) = &filter {
+        query = query.bind(filter);
+    }
+    let rows = query.fetch_all(pool).await.map_err(db_error)?;
+    rows.iter().map(entity_from_row).collect()
+}
+
+/// Relations with at least one endpoint among `names`.
+///
+/// Both `(workspace, src)` and `(workspace, tgt)` are indexed. The result is
+/// the one-hop neighbourhood used by the candidate-scoped ANN query.
+async fn load_incident(
+    pool: &PgPool,
+    workspace: &str,
+    names: &[String],
+    as_of: Option<Date>,
+) -> Result<Vec<StoredRelation>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (sql, filter) = match as_of {
+        Some(date) => (
+            "select src, tgt, document_id, description, keywords, weight, source_ids,
+                    file_path, valid_from, valid_to
+             from rustrag_graph_relation
+             where workspace = $1 and (src = any($2) or tgt = any($2))
+               and (valid_from is null or valid_from <= $3)
+               and (valid_to is null or $3 < valid_to)
+             order by ord
+             limit 10000",
+            Some(date.to_string()),
+        ),
+        None => (
+            "select src, tgt, document_id, description, keywords, weight, source_ids,
+                    file_path, valid_from, valid_to
+             from rustrag_graph_relation
+             where workspace = $1 and (src = any($2) or tgt = any($2))
+             order by ord
+             limit 10000",
+            None,
+        ),
+    };
+    let mut query = sqlx::query(sql).bind(workspace).bind(names);
+    if let Some(filter) = &filter {
+        query = query.bind(filter);
+    }
+    let rows = query.fetch_all(pool).await.map_err(db_error)?;
+    rows.iter().map(relation_from_row).collect()
+}
+
+fn entity_from_row(row: &sqlx::postgres::PgRow) -> Result<StoredEntity> {
+    Ok(StoredEntity {
+        name: row.try_get("name").map_err(db_error)?,
+        document_id: row.try_get("document_id").map_err(db_error)?,
+        entity_type: row.try_get("entity_type").map_err(db_error)?,
+        description: row.try_get("description").map_err(db_error)?,
+        source_ids: parse_list(row.try_get("source_ids").map_err(db_error)?)?,
+        file_path: row.try_get("file_path").map_err(db_error)?,
+        window: Window {
+            valid_from: parse_date(row.try_get("valid_from").map_err(db_error)?)?,
+            valid_to: parse_date(row.try_get("valid_to").map_err(db_error)?)?,
+        },
+    })
+}
+
+fn relation_from_row(row: &sqlx::postgres::PgRow) -> Result<StoredRelation> {
+    Ok(StoredRelation {
+        src: row.try_get("src").map_err(db_error)?,
+        tgt: row.try_get("tgt").map_err(db_error)?,
+        document_id: row.try_get("document_id").map_err(db_error)?,
+        description: row.try_get("description").map_err(db_error)?,
+        keywords: row.try_get("keywords").map_err(db_error)?,
+        weight: row.try_get("weight").map_err(db_error)?,
+        source_ids: parse_list(row.try_get("source_ids").map_err(db_error)?)?,
+        file_path: row.try_get("file_path").map_err(db_error)?,
+        window: Window {
+            valid_from: parse_date(row.try_get("valid_from").map_err(db_error)?)?,
+            valid_to: parse_date(row.try_get("valid_to").map_err(db_error)?)?,
+        },
+    })
 }
 
 async fn save(

@@ -244,6 +244,7 @@ pub(crate) struct WorkspaceHandle {
     name: String,
     inner: Arc<RwLock<Workspace>>,
     visible: Arc<VisibleCache>,
+    ann_visible: Arc<VisibleCache>,
     snapshots: Arc<SnapshotCache>,
 }
 
@@ -252,12 +253,14 @@ impl WorkspaceHandle {
         name: String,
         workspace: Workspace,
         visible: Arc<VisibleCache>,
+        ann_visible: Arc<VisibleCache>,
         snapshots: Arc<SnapshotCache>,
     ) -> Self {
         Self {
             name,
             inner: Arc::new(RwLock::new(workspace)),
             visible,
+            ann_visible,
             snapshots,
         }
     }
@@ -272,6 +275,7 @@ impl WorkspaceHandle {
             inner: self.inner.write().await,
             name: &self.name,
             visible: &self.visible,
+            ann_visible: &self.ann_visible,
             snapshots: &self.snapshots,
         }
     }
@@ -292,6 +296,7 @@ pub(crate) struct WorkspaceWriteGuard<'a> {
     inner: RwLockWriteGuard<'a, Workspace>,
     name: &'a str,
     visible: &'a VisibleCache,
+    ann_visible: &'a VisibleCache,
     snapshots: &'a SnapshotCache,
 }
 
@@ -312,6 +317,7 @@ impl DerefMut for WorkspaceWriteGuard<'_> {
 impl Drop for WorkspaceWriteGuard<'_> {
     fn drop(&mut self) {
         self.visible.invalidate(self.name);
+        self.ann_visible.invalidate(self.name);
         self.snapshots.invalidate(self.name);
     }
 }
@@ -437,6 +443,7 @@ mod tests {
         let handle = WorkspaceHandle::new(
             "legal".to_string(),
             workspace,
+            cache.clone(),
             cache.clone(),
             snapshots.clone(),
         );

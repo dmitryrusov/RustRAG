@@ -359,9 +359,14 @@ impl Workspace {
                     .clone()
                     .unwrap_or_else(|| workspace_label(&root));
                 let store = GraphStore::connect(config, &key)?;
-                let (entities, relations) = store.load()?;
-                workspace.entities = entities;
-                workspace.relations = relations;
+                // A query-only ANN workspace fetches graph rows by key for the
+                // candidate set; loading the whole graph here is exactly the
+                // corpus-sized cost the candidate path removes.
+                if workspace.ann_limit.is_none() {
+                    let (entities, relations) = store.load()?;
+                    workspace.entities = entities;
+                    workspace.relations = relations;
+                }
                 workspace.graph = Some(store);
             }
             Some(other) => {

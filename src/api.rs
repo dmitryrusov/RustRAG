@@ -85,6 +85,11 @@ pub struct AppState {
     pub(crate) gleaning: bool,
     /// Date-filtered read-only views reused across queries.
     pub(crate) visible: Arc<VisibleCache>,
+    /// Approximate (ANN) views reused across queries on one date.
+    ///
+    /// They hold records only: vectors stay in Qdrant and graph rows are
+    /// fetched by key per query, so caching them does not grow with the corpus.
+    pub(crate) ann_visible: Arc<VisibleCache>,
     /// Retrieval snapshots reused across queries on one date.
     pub(crate) snapshots: Arc<SnapshotCache>,
     /// Background indexing queue and its counters.
@@ -116,6 +121,7 @@ impl AppState {
             llm_concurrency: crate::pipeline::DEFAULT_LLM_CONCURRENCY,
             gleaning: false,
             visible: Arc::new(VisibleCache::new()),
+            ann_visible: Arc::new(VisibleCache::new()),
             snapshots: Arc::new(SnapshotCache::new()),
             pipeline: Arc::new(jobs::PipelineQueue::new()),
             parser: Arc::new(crate::parse::ParserConfig::default()),
@@ -226,12 +232,13 @@ impl AppState {
         }
         let workspace = self
             .registry
-            .open(name)
+            .open_ann(name)
             .map_err(|_| ApiError::not_found(format!("workspace not found: {name}")))?;
         let handle = Arc::new(WorkspaceHandle::new(
             name.to_string(),
             workspace,
             self.visible.clone(),
+            self.ann_visible.clone(),
             self.snapshots.clone(),
         ));
         self.handles
@@ -261,6 +268,28 @@ impl AppState {
         // Skip the cache when a save committed while the view was loading: its
         // snapshot may predate that save.
         self.visible
+            .insert_if_unchanged(name.to_string(), as_of, view.clone(), epoch);
+        Ok(view)
+    }
+
+    /// Cached approximate view of a workspace on `as_of`.
+    ///
+    /// The view holds records only: vectors stay in Qdrant, and the query
+    /// fetches graph rows by key. Caching it removes the corpus-sized read that
+    /// opening a workspace per query would repeat. Writes invalidate it through
+    /// the same write guard as the exact views.
+    pub(crate) fn ann_view(&self, name: &str, as_of: Date) -> Result<Arc<Workspace>, ApiError> {
+        validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
+        let epoch = self.ann_visible.epoch();
+        if let Some(view) = self.ann_visible.get(name, as_of) {
+            return Ok(view);
+        }
+        let view = Arc::new(
+            self.registry
+                .open_ann_visible(name, as_of)
+                .map_err(ApiError::from)?,
+        );
+        self.ann_visible
             .insert_if_unchanged(name.to_string(), as_of, view.clone(), epoch);
         Ok(view)
     }
@@ -315,7 +344,14 @@ impl AppState {
     }
 
     /// Repair the default workspace at server start.
+    ///
+    /// A query-only server (`--vector-ann`) skips this: it cannot persist
+    /// statuses, and opening the default workspace for a write would load the
+    /// corpus it deliberately keeps out of memory.
     pub(crate) async fn recover_default(&self) {
+        if self.registry.ann_limit().is_some() {
+            return;
+        }
         if let Some(name) = self.default_workspace.clone() {
             if self.recover_workspace(&name).await.is_err() {
                 eprintln!("rustrag: cannot recover document statuses of {name}");
@@ -421,10 +457,12 @@ async fn create_workspace(
     let workspace = state.registry.create(&name)?;
     let info = workspace.info();
     state.visible.invalidate(&name);
+    state.ann_visible.invalidate(&name);
     let handle = Arc::new(WorkspaceHandle::new(
         name.clone(),
         workspace,
         state.visible.clone(),
+        state.ann_visible.clone(),
         state.snapshots.clone(),
     ));
     state.handles.write().await.insert(name, handle);
@@ -1123,9 +1161,9 @@ async fn query(
     // depends on the query vector, so it cannot be served from a shared handle
     // or from the retrieval snapshot cache.
     if state.registry.ann_limit().is_some() {
-        let workspace = match (state.registry.is_postgres(), as_of) {
-            (true, Some(date)) => state.registry.open_ann_visible(&name, date)?,
-            _ => state.registry.open_ann(&name)?,
+        let workspace = match as_of {
+            Some(date) => state.ann_view(&name, date)?,
+            None => Arc::new(state.registry.open_ann(&name)?),
         };
         return Ok(Json(query_view(
             &state,

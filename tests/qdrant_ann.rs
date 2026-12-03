@@ -2,8 +2,9 @@
 //!
 //! The mock implements `/points/search` and counts `/points/scroll` calls, so
 //! the test proves that a query opened with `ann = true` never scrolls the
-//! collection and that the request body carries the workspace filter, the
-//! visible-id filter and the limit. No Qdrant server is required.
+//! collection, that the search request carries only the workspace filter (the
+//! visible-id list would be corpus-sized) and that the date filter is applied
+//! locally to the candidates. No Qdrant server is required.
 
 use std::fs;
 use std::path::PathBuf;
@@ -42,39 +43,8 @@ async fn search(
     let mut state = state.lock().unwrap();
     state.recorded.searches.push(body.clone());
     state.recorded.collections.push(collection);
-    let ids: Vec<String> = body
-        .get("filter")
-        .and_then(|filter| filter.get("must"))
-        .and_then(Value::as_array)
-        .and_then(|must| {
-            must.iter()
-                .find(|clause| clause.get("key").and_then(Value::as_str) == Some("id"))
-        })
-        .and_then(|clause| clause.get("match"))
-        .and_then(|matched| matched.get("any"))
-        .and_then(Value::as_array)
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
     let limit = body.get("limit").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let result: Vec<Value> = state
-        .points
-        .iter()
-        .filter(|point| {
-            point
-                .get("payload")
-                .and_then(|payload| payload.get("id"))
-                .and_then(Value::as_str)
-                .is_some_and(|id| ids.iter().any(|visible| visible == id))
-        })
-        .take(limit)
-        .cloned()
-        .collect();
+    let result: Vec<Value> = state.points.iter().take(limit).cloned().collect();
     Json(json!({ "result": result, "status": "ok", "time": 0.0 }))
 }
 
@@ -233,7 +203,7 @@ fn point(id: &str, ord: u64, vector: [f32; 2]) -> Value {
 }
 
 #[test]
-fn ann_query_uses_points_search_with_visible_ids_and_no_scroll() {
+fn ann_query_searches_the_collection_and_filters_dates_locally() {
     let collection = "rustrag_ann_mock";
     let (root, ids) = seeded_workspace("search", collection);
     let mock = Mock::start(vec![
@@ -257,8 +227,8 @@ fn ann_query_uses_points_search_with_visible_ids_and_no_scroll() {
         "a deferred-vector workspace must refuse to save"
     );
 
-    // The 2022 edition is closed on this date, so only the 2020 chunk is
-    // visible and exactly one candidate can come back although the limit is 2.
+    // The 2022 edition is closed on this date. Qdrant has no window in its
+    // payload, so both editions come back and the local filter keeps one.
     let query = [1.0f32, 0.0];
     let snapshot = workspace
         .ann_snapshot(
@@ -279,19 +249,22 @@ fn ann_query_uses_points_search_with_visible_ids_and_no_scroll() {
     assert_eq!(recorded.recorded.searches.len(), 1);
     assert_eq!(recorded.recorded.collections[0], collection);
     let body = &recorded.recorded.searches[0];
-    assert_eq!(body["limit"], json!(2));
+    // The search asks for a multiple of the limit so the local date filter
+    // still leaves roughly `limit` candidates.
+    assert_eq!(body["limit"], json!(8));
     assert_eq!(body["vector"], json!([1.0, 0.0]));
     assert_eq!(body["with_payload"], json!(true));
     assert_eq!(body["with_vector"], json!(true));
     let must = body["filter"]["must"].as_array().unwrap();
-    assert_eq!(must.len(), 2);
+    assert_eq!(
+        must.len(),
+        1,
+        "the corpus-sized visible-id filter must be gone"
+    );
     assert_eq!(
         must[0],
         json!({ "key": "rustrag", "match": { "value": true } })
     );
-    let visible = must[1]["match"]["any"].as_array().unwrap();
-    assert_eq!(visible.len(), 1, "the closed edition must be filtered out");
-    assert_eq!(visible[0], json!(ids[0]));
     drop(recorded);
 
     drop(workspace);

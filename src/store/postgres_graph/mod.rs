@@ -36,6 +36,18 @@ enum Command {
         Date,
         Sender<Result<(Vec<StoredEntity>, Vec<StoredRelation>)>>,
     ),
+    /// Entity occurrences of the named entities only.
+    LoadNames(
+        Vec<String>,
+        Option<Date>,
+        Sender<Result<Vec<StoredEntity>>>,
+    ),
+    /// Relations with an endpoint among the named entities.
+    LoadIncident(
+        Vec<String>,
+        Option<Date>,
+        Sender<Result<Vec<StoredRelation>>>,
+    ),
     Save(Vec<StoredEntity>, Vec<StoredRelation>, Sender<Result<()>>),
     Delete(Sender<Result<()>>),
     Shutdown,
@@ -99,6 +111,29 @@ impl PgGraphStore {
         as_of: Date,
     ) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
         self.ask(|reply| Command::LoadVisible(as_of, reply))
+    }
+
+    /// Read the entity occurrences of `names` only.
+    ///
+    /// This is the candidate-scoped counterpart of [`load`]: the cost follows
+    /// the name list, not the corpus.
+    pub(super) fn load_names(
+        &self,
+        names: &[String],
+        as_of: Option<Date>,
+    ) -> Result<Vec<StoredEntity>> {
+        let names = names.to_vec();
+        self.ask(|reply| Command::LoadNames(names, as_of, reply))
+    }
+
+    /// Read the relations incident to any of `names`.
+    pub(super) fn load_incident(
+        &self,
+        names: &[String],
+        as_of: Option<Date>,
+    ) -> Result<Vec<StoredRelation>> {
+        let names = names.to_vec();
+        self.ask(|reply| Command::LoadIncident(names, as_of, reply))
     }
 
     /// Reconcile the workspace graph.

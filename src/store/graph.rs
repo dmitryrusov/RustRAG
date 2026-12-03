@@ -72,6 +72,59 @@ impl GraphStore {
         }
     }
 
+    /// Read the entity occurrences of `names` only.
+    ///
+    /// The PostgreSQL store answers with an indexed lookup; Neo4j has no keyed
+    /// read in this crate, so it filters a full load and stays correct but
+    /// slow. The approximate path is a PostgreSQL feature in practice.
+    pub(super) fn load_names(
+        &self,
+        names: &[String],
+        as_of: Option<Date>,
+    ) -> Result<Vec<StoredEntity>> {
+        match self {
+            Self::Neo4j(store) => {
+                let wanted: std::collections::HashSet<&str> =
+                    names.iter().map(String::as_str).collect();
+                let (entities, _) = match as_of {
+                    Some(date) => store.load_visible(date)?,
+                    None => store.load()?,
+                };
+                Ok(entities
+                    .into_iter()
+                    .filter(|entity| wanted.contains(entity.name.as_str()))
+                    .collect())
+            }
+            Self::Postgres(store) => store.load_names(names, as_of),
+        }
+    }
+
+    /// Read the relations incident to any of `names`.
+    pub(super) fn load_incident(
+        &self,
+        names: &[String],
+        as_of: Option<Date>,
+    ) -> Result<Vec<StoredRelation>> {
+        match self {
+            Self::Neo4j(store) => {
+                let wanted: std::collections::HashSet<&str> =
+                    names.iter().map(String::as_str).collect();
+                let (_, relations) = match as_of {
+                    Some(date) => store.load_visible(date)?,
+                    None => store.load()?,
+                };
+                Ok(relations
+                    .into_iter()
+                    .filter(|relation| {
+                        wanted.contains(relation.src.as_str())
+                            || wanted.contains(relation.tgt.as_str())
+                    })
+                    .collect())
+            }
+            Self::Postgres(store) => store.load_incident(names, as_of),
+        }
+    }
+
     /// Reconcile the workspace graph.
     pub(super) fn save(
         &self,

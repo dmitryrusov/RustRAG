@@ -669,12 +669,17 @@ fn finish_graph(
         (Some("neo4j") | Some("postgres"), Some(config)) => {
             let key = key.unwrap_or_else(|| name.to_string());
             let store = GraphStore::connect(config, &key)?;
-            let (entities, relations) = match as_of {
-                Some(date) => store.load_visible(date)?,
-                None => store.load()?,
-            };
-            workspace.entities = entities;
-            workspace.relations = relations;
+            // A query-only ANN workspace fetches graph rows by key for the
+            // candidate set; a full load here would cost the corpus on every
+            // query.
+            if workspace.ann_limit.is_none() {
+                let (entities, relations) = match as_of {
+                    Some(date) => store.load_visible(date)?,
+                    None => store.load()?,
+                };
+                workspace.entities = entities;
+                workspace.relations = relations;
+            }
             workspace.graph = Some(store);
             Ok(workspace)
         }
@@ -699,43 +704,6 @@ pub(super) fn visible_vector_ids(
         ids.insert(entity.name.clone());
     }
     for relation in relations {
-        ids.insert(format!("{}→{}", relation.src, relation.tgt));
-        ids.insert(crate::pipeline::relation_vector_id(
-            &relation.src,
-            &relation.tgt,
-        ));
-    }
-    ids
-}
-
-/// Visible vector ids on one date.
-///
-/// The ANN candidate filter uses the same window predicate as
-/// [`Window::is_valid_on`](crate::store::records::Window::is_valid_on) and the
-/// exact `load_visible` path, including both relation id orientations.
-pub(super) fn visible_vector_ids_on(
-    chunks: &[StoredChunk],
-    entities: &[StoredEntity],
-    relations: &[StoredRelation],
-    as_of: Date,
-) -> std::collections::HashSet<String> {
-    let mut ids = std::collections::HashSet::new();
-    for chunk in chunks
-        .iter()
-        .filter(|chunk| chunk.window.is_valid_on(as_of))
-    {
-        ids.insert(chunk.id.clone());
-    }
-    for entity in entities
-        .iter()
-        .filter(|entity| entity.window.is_valid_on(as_of))
-    {
-        ids.insert(entity.name.clone());
-    }
-    for relation in relations
-        .iter()
-        .filter(|relation| relation.window.is_valid_on(as_of))
-    {
         ids.insert(format!("{}→{}", relation.src, relation.tgt));
         ids.insert(crate::pipeline::relation_vector_id(
             &relation.src,

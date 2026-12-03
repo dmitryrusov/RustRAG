@@ -244,8 +244,10 @@ impl QdrantStore {
     /// Each query vector is searched separately and the union is de-duplicated
     /// and sorted by stored insertion order (`ord`), so the local cosine
     /// reranker sees the same stable order as an exact load. `ids` restricts
-    /// the search to the visible vector ids of a dated view (the payload
-    /// `rustrag: true` filter is always applied).
+    /// the search to the visible vector ids of a dated view; `None` searches
+    /// the whole collection and the caller filters by date itself, which keeps
+    /// the request body small on a corpus whose visible-id list does not fit
+    /// in a request.
     ///
     /// The result is approximate and may be shorter than `limit` or shorter
     /// than the number of visible vectors; it is never padded.
@@ -253,13 +255,16 @@ impl QdrantStore {
         &self,
         vectors: &[Vec<f32>],
         limit: usize,
-        ids: &HashSet<String>,
+        ids: Option<&HashSet<String>>,
     ) -> Result<Vec<VectorRecord>> {
-        if vectors.is_empty() || ids.is_empty() {
+        if vectors.is_empty() {
             return Ok(Vec::new());
         }
-        let mut ids: Vec<String> = ids.iter().cloned().collect();
-        ids.sort();
+        let ids = ids.map(|ids| {
+            let mut ids: Vec<String> = ids.iter().cloned().collect();
+            ids.sort();
+            ids
+        });
         self.ask(|reply| client::Command::Search(vectors.to_vec(), limit, ids, reply))
     }
 

@@ -58,12 +58,13 @@ pub(super) enum Command {
         Vec<String>,
         std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
     ),
-    /// Approximate top candidates: query vectors, the limit per vector and the
-    /// visible payload ids.
+    /// Approximate top candidates: query vectors, the limit per vector and an
+    /// optional payload-id whitelist (`None` searches the whole collection and
+    /// the caller applies the date filter locally).
     Search(
         Vec<Vec<f32>>,
         usize,
-        Vec<String>,
+        Option<Vec<String>>,
         std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
     ),
     /// Replace every point; `None` means the workspace has no vectors.
@@ -185,12 +186,18 @@ impl Client {
         &self,
         vectors: &[Vec<f32>],
         limit: usize,
-        ids: &[String],
+        ids: Option<&[String]>,
     ) -> Result<Vec<VectorRecord>> {
-        if vectors.is_empty() || ids.is_empty() || limit == 0 {
+        if vectors.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let filter = ann_filter(ids);
+        if ids.is_some_and(<[String]>::is_empty) {
+            return Ok(Vec::new());
+        }
+        let filter = match ids {
+            Some(ids) => ann_filter(ids),
+            None => workspace_filter(),
+        };
         let mut points = Vec::new();
         for vector in vectors {
             let body = json!({
@@ -584,7 +591,11 @@ fn worker(url: String, api_key: Option<String>, collection: String, rx: Receiver
                 let _ = reply.send(runtime.block_on(client.load_filtered(&ids)));
             }
             Command::Search(vectors, limit, ids, reply) => {
-                let _ = reply.send(runtime.block_on(client.search(&vectors, limit, &ids)));
+                let _ = reply.send(runtime.block_on(client.search(
+                    &vectors,
+                    limit,
+                    ids.as_deref(),
+                )));
             }
             Command::Save(vectors, dimension, reply) => {
                 let _ = reply.send(runtime.block_on(client.save(&vectors, dimension)));

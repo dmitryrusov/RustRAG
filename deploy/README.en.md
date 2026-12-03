@@ -26,11 +26,11 @@ docker compose -f deploy/compose.yml up -d --build
 docker compose -f deploy/compose.yml ps
 ```
 
-The first run builds `rustrag:0.63.0` from the release `.deb` and
+The first run builds `rustrag:0.64.0` from the release `.deb` and
 `sdrag-frida-embed:latest`, and pulls the Qdrant, PostgreSQL and Python images.
-Until the v0.63.0 release assets are published, pass the checksum explicitly
-(`RUSTRAG_DEB_SHA256`) or build with an empty one; the Dockerfile prints a
-warning when verification is skipped.
+The `.deb` checksum is pinned in `deploy/Dockerfile` and verified against the
+release `SHA256SUMS`; override it with `RUSTRAG_DEB_SHA256` only for a local
+build.
 
 ## Clean data
 
