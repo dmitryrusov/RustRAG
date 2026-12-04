@@ -196,7 +196,7 @@ gateway does.
 | Field | Value |
 |---|---|
 | Base URL | `http://<host>:18083/v1` |
-| API key | any (`sk-rustrag`) unless `BRIDGE_API_KEY` is set |
+| API key | the value of `BRIDGE_API_KEY` (required: the gateway does not start without it; send `Authorization: Bearer <key>` or `api-key`) |
 | Model | `rustrag` (workspace `gost`), `rustrag:<workspace>` or a workspace name |
 
 ```powershell
@@ -206,6 +206,7 @@ $body = @{
 } | ConvertTo-Json -Compress
 [IO.File]::WriteAllText("$PWD\openai.json", $body, (New-Object Text.UTF8Encoding($false)))
 curl.exe -s -X POST http://127.0.0.1:18083/v1/chat/completions `
+  -H "Authorization: Bearer $env:BRIDGE_API_KEY" `
   -H "Content-Type: application/json" --data-binary "@$PWD\openai.json"
 ```
 
@@ -224,7 +225,16 @@ powershell -ExecutionPolicy Bypass -File deploy\smoke.ps1
 ```
 
 The smoke test checks Qdrant, PostgreSQL, the LLM, USER-bge-m3, RustRAG and the
-OpenAI gateway. It does not require indexed documents.
+OpenAI gateway. It does not require indexed documents. `BRIDGE_API_KEY` must be
+set in the environment (the gateway requires a key).
+
+Before resuming indexing run `deploy\smoke-reindex.ps1` (needs the `reindex`
+profile): it indexes three chunks into the test workspace `gost_smoke` through
+the LLM and scans the `rustrag-llm` log for slot context overflow.
+
+The ports of `rustrag` (18080), the gateway (18083), `rustrag-reindex` (18084)
+and the graph service (18086) are published on `127.0.0.1` only; reach them from
+another machine through a tunnel or a proxy.
 
 ## Maintenance
 

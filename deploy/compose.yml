@@ -78,8 +78,12 @@ services:
       - 0.0.0.0
       - --port
       - "8080"
+      # Контекст делится между слотами: 32768 / 4 = 8192 токена на слот.
+      # При 16384 слот получал 4096: в логе llm из 30 127 запросов 42 отклонены
+      # («exceeds the available context size», промпт до 5973 токенов) и 168
+      # оборваны на 4095 токенах. Промпт 5973 + ответ до 2048 = ~8000 токенов.
       - -c
-      - "16384"
+      - "32768"
       - -np
       - "4"
       - --jinja
@@ -138,6 +142,8 @@ services:
     image: rustrag:0.65.0
     container_name: rustrag
     restart: unless-stopped
+    # Сервер ждёт текущий запрос и документ до RUSTRAG_SHUTDOWN_TIMEOUT_SECS (30 с).
+    stop_grace_period: 45s
     ports:
       - "127.0.0.1:18080:8080"
     depends_on:
@@ -243,6 +249,7 @@ services:
     image: rustrag-reindex:0.65.0
     container_name: rustrag-reindex
     restart: unless-stopped
+    stop_grace_period: 45s
     ports:
       - "127.0.0.1:18084:8080"
     depends_on:
@@ -297,6 +304,7 @@ services:
     image: rustrag:0.65.0
     container_name: rustrag-graph
     restart: unless-stopped
+    stop_grace_period: 45s
     ports:
       - "127.0.0.1:18086:8080"
     depends_on:

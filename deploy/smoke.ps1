@@ -58,7 +58,9 @@ Write-Host ("$Workspace documents: " + $info.documents + ", chunks: " + $info.ch
 Write-Host "== OpenAI bridge" -ForegroundColor Cyan
 $bridgeHealth = Get-Json "$Bridge/health"
 Write-Host ("health: " + ($bridgeHealth | ConvertTo-Json -Compress))
-$bridgeModels = Get-Json "$Bridge/v1/models"
+if (-not $env:BRIDGE_API_KEY) { throw "set BRIDGE_API_KEY: the OpenAI bridge requires a key" }
+$bridgeModels = Invoke-RestMethod -Uri "$Bridge/v1/models" -TimeoutSec 30 `
+    -Headers @{ Authorization = "Bearer $($env:BRIDGE_API_KEY)" }
 if ($bridgeModels.data.id -notcontains "rustrag") { throw "OpenAI bridge does not advertise the rustrag model" }
 Write-Host ("models: " + (($bridgeModels.data.id) -join ", "))
 

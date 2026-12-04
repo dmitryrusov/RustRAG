@@ -4,8 +4,24 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Shutdown
+
+- `serve` stops on SIGTERM and Ctrl+C. It stops accepting connections, waits for
+  running requests and the document being indexed (at most
+  `RUSTRAG_SHUTDOWN_TIMEOUT_SECS`, 30 by default) and exits with code 0. The
+  documents still queued are marked `failed` with a message that points to
+  `/documents/reprocess_failed`, and new documents are refused while stopping.
+  As PID 1 in a container the server used to ignore SIGTERM and was killed with
+  code 137 after the grace period.
+- A document status created for a failure no longer loses its error message.
+
 ### Deployment
 
+- The llama.cpp context in the compose file is 32768 tokens (8192 per slot,
+  was 4096): indexing prompts reach about 6000 tokens plus up to 2048 of answer.
+  `deploy/smoke-reindex.ps1` indexes three chunks into a test workspace and
+  scans the llama log for context overflow. `rustrag`, `rustrag-reindex` and
+  `rustrag-graph` get `stop_grace_period: 45s`.
 - The OpenAI bridge requires `BRIDGE_API_KEY` and refuses to start without it.
   `/v1/models` requires the key; the key is compared in constant time; the body is
   limited to `MAX_BODY_BYTES` (1 MiB).

@@ -415,9 +415,8 @@ impl AppState {
     /// router directly gets a worker on its first document.
     pub(crate) fn ensure_worker(&self) {
         let state = self.clone();
-        self.pipeline.start(move |receiver| {
-            tokio::spawn(jobs::run(state, receiver));
-        });
+        self.pipeline
+            .start(move |receiver| tokio::spawn(jobs::run(state, receiver)));
     }
 
     /// Mark interrupted `processing`/`analyzing` rows of one workspace failed.
@@ -537,18 +536,113 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Serve the API on `address` until the process stops.
+/// Seconds a stopping server waits for running requests and the current
+/// document before it exits anyway (`RUSTRAG_SHUTDOWN_TIMEOUT_SECS`).
+const DEFAULT_SHUTDOWN_SECS: u64 = 30;
+
+fn shutdown_grace() -> std::time::Duration {
+    let seconds = std::env::var("RUSTRAG_SHUTDOWN_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_SHUTDOWN_SECS);
+    std::time::Duration::from_secs(seconds)
+}
+
+/// Resolve on SIGTERM or Ctrl+C.
+///
+/// A container runs the server as PID 1, which ignores SIGTERM unless the
+/// process installs a handler, so `docker stop` would otherwise wait for the
+/// grace period and kill it (exit code 137).
+async fn shutdown_signal() {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    {
+        let terminate = async {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut signal) => {
+                    signal.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            () = interrupt => {}
+            () = terminate => {}
+        }
+    }
+    #[cfg(not(unix))]
+    interrupt.await;
+}
+
+/// Serve the API on `address` until SIGTERM or Ctrl+C.
+///
+/// On a signal the server stops accepting connections, lets running requests
+/// and the document being indexed finish (at most
+/// `RUSTRAG_SHUTDOWN_TIMEOUT_SECS`, 30 by default), marks the queued documents
+/// `failed` and returns. A document still running at the deadline is marked
+/// `failed` by the recovery of the next start.
 ///
 /// # Errors
 ///
 /// Binding or server failures.
 pub async fn serve(state: AppState, address: &str) -> crate::Result<()> {
-    state.ensure_worker();
     state.recover_default().await;
     let listener = tokio::net::TcpListener::bind(address).await?;
-    axum::serve(listener, router(state))
-        .await
-        .map_err(|error| Error::Message(format!("server error: {error}")))
+    serve_until(state, listener, shutdown_signal()).await
+}
+
+/// Serve on `listener` until `shutdown` resolves, then stop gracefully.
+///
+/// # Errors
+///
+/// Server failures.
+pub async fn serve_until(
+    state: AppState,
+    listener: tokio::net::TcpListener,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> crate::Result<()> {
+    use std::future::IntoFuture;
+
+    state.ensure_worker();
+    state.recover_default().await;
+    let pipeline = state.pipeline.clone();
+    let release = Arc::new(tokio::sync::Notify::new());
+    let gate = release.clone();
+    let mut server = Box::pin(
+        axum::serve(listener, router(state))
+            .with_graceful_shutdown(async move { gate.notified().await })
+            .into_future(),
+    );
+    let grace = shutdown_grace();
+    tokio::select! {
+        result = &mut server => {
+            return result.map_err(|error| Error::Message(format!("server error: {error}")));
+        }
+        () = shutdown => {}
+    }
+    eprintln!(
+        "rustrag: shutting down, waiting up to {}s for running work",
+        grace.as_secs()
+    );
+    let deadline = tokio::time::Instant::now() + grace;
+    pipeline.request_stop();
+    release.notify_one();
+    let result = match tokio::time::timeout_at(deadline, &mut server).await {
+        Ok(result) => result.map_err(|error| Error::Message(format!("server error: {error}"))),
+        Err(_) => {
+            eprintln!("rustrag: connections still open at the deadline, closing them");
+            Ok(())
+        }
+    };
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if !pipeline.wait_stopped(remaining).await {
+        eprintln!("rustrag: a document is still indexing at the deadline; it is marked failed on the next start");
+    }
+    result
 }
 
 async fn ui() -> Html<&'static str> {

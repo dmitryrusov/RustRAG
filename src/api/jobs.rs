@@ -27,6 +27,8 @@ use std::sync::Mutex;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use crate::edition::DocumentMeta;
 use crate::ids::md5_hex;
@@ -156,6 +158,9 @@ pub(crate) struct PipelineQueue {
     receiver: Mutex<Option<UnboundedReceiver<IndexJob>>>,
     started: AtomicBool,
     cancelled: AtomicBool,
+    stopping: AtomicBool,
+    wake: Notify,
+    worker: Mutex<Option<JoinHandle<()>>>,
     state: Mutex<PipelineState>,
     sequence: AtomicU64,
 }
@@ -169,13 +174,16 @@ impl PipelineQueue {
             receiver: Mutex::new(Some(receiver)),
             started: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
+            stopping: AtomicBool::new(false),
+            wake: Notify::new(),
+            worker: Mutex::new(None),
             state: Mutex::new(PipelineState::default()),
             sequence: AtomicU64::new(0),
         }
     }
 
     /// Start the worker exactly once, passing it the receiver.
-    pub(crate) fn start(&self, spawn: impl FnOnce(UnboundedReceiver<IndexJob>)) {
+    pub(crate) fn start(&self, spawn: impl FnOnce(UnboundedReceiver<IndexJob>) -> JoinHandle<()>) {
         if self.started.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -185,7 +193,39 @@ impl PipelineQueue {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         if let Some(receiver) = receiver {
-            spawn(receiver);
+            let handle = spawn(receiver);
+            *self
+                .worker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle);
+        }
+    }
+
+    /// Ask the worker to finish the current document and fail the queued rest.
+    ///
+    /// The queued documents are marked `failed` (not left `pending`) because
+    /// nothing re-queues a `pending` row after a restart.
+    pub(crate) fn request_stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        // A stored permit wakes the worker even if it is busy right now.
+        self.wake.notify_one();
+    }
+
+    /// True once a shutdown has been requested.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Wait for the worker to exit; `false` when `limit` elapsed first.
+    pub(crate) async fn wait_stopped(&self, limit: std::time::Duration) -> bool {
+        let handle = self
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        match handle {
+            Some(handle) => tokio::time::timeout(limit, handle).await.is_ok(),
+            None => true,
         }
     }
 
@@ -312,6 +352,9 @@ pub(crate) async fn enqueue(
     if documents.is_empty() {
         return Err(ApiError::bad_request("no documents to index"));
     }
+    if state.pipeline.is_stopping() {
+        return Err(ApiError::bad_request("the server is shutting down"));
+    }
     let mut jobs = Vec::with_capacity(documents.len());
     for document in documents {
         match &document.input {
@@ -381,7 +424,26 @@ pub(crate) async fn enqueue(
 
 /// Worker loop; sees every job in submission order.
 pub(crate) async fn run(state: AppState, mut receiver: UnboundedReceiver<IndexJob>) {
-    while let Some(job) = receiver.recv().await {
+    loop {
+        if state.pipeline.is_stopping() {
+            drain_on_stop(&state, &mut receiver).await;
+            return;
+        }
+        let job = tokio::select! {
+            () = state.pipeline.wake.notified() => continue,
+            job = receiver.recv() => match job {
+                Some(job) => job,
+                None => return,
+            },
+        };
+        if state.pipeline.is_stopping() {
+            fail(&state, &job, STOPPED).await;
+            state
+                .pipeline
+                .advance(format!("{}: server stopped", job.source));
+            drain_on_stop(&state, &mut receiver).await;
+            return;
+        }
         if state.pipeline.is_cancelled() {
             let mut cancelled = vec![job];
             while let Ok(next) = receiver.try_recv() {
@@ -397,6 +459,20 @@ pub(crate) async fn run(state: AppState, mut receiver: UnboundedReceiver<IndexJo
             continue;
         }
         process(&state, job).await;
+    }
+}
+
+const STOPPED: &str =
+    "the server stopped before this document was processed; retry with /documents/reprocess_failed";
+
+/// Fail every job still queued when the server shuts down.
+async fn drain_on_stop(state: &AppState, receiver: &mut UnboundedReceiver<IndexJob>) {
+    receiver.close();
+    while let Ok(job) = receiver.try_recv() {
+        fail(state, &job, STOPPED).await;
+        state
+            .pipeline
+            .advance(format!("{}: server stopped", job.source));
     }
 }
 
@@ -888,7 +964,7 @@ async fn transition(
 ) -> Result<(), ApiError> {
     let handle = state.handle(&job.workspace).await?;
     let mut workspace = handle.status_write().await;
-    if !workspace.set_doc_status(&job.id, status, error_msg) {
+    if !workspace.set_doc_status(&job.id, status, error_msg.clone()) {
         let (content_summary, content_length) = job.input.preview();
         workspace.upsert_doc_status(DocStatusRecord {
             id: job.id.clone(),
@@ -901,7 +977,7 @@ async fn transition(
             updated_at: String::new(),
             file_path: job.source.clone(),
             metadata: metadata_json(&job.metadata),
-            error_msg: None,
+            error_msg,
         });
     }
     workspace.persist_statuses()?;
@@ -937,6 +1013,94 @@ fn metadata_json(meta: &DocumentMeta) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn stop_state(name: &str) -> (AppState, std::path::PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "rustrag-jobs-{}-{name}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = crate::store::WorkspaceRegistry::new(&root).unwrap();
+        registry.create("demo").unwrap();
+        let analyzer = crate::bm25::Analyzer::new(crate::Lemmatizer::new(None));
+        (AppState::new(registry, analyzer), root)
+    }
+
+    fn queued(text: &str) -> IndexJob {
+        let input = DocumentInput::Text(text.to_string());
+        IndexJob {
+            workspace: "demo".into(),
+            id: input.id(),
+            track_id: "track-stop".into(),
+            input,
+            source: format!("{text}.txt"),
+            metadata: DocumentMeta::default(),
+            options: IndexOptions::default(),
+            use_llm: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_documents_fail_when_the_server_stops() {
+        let (state, root) = stop_state("stop");
+        let jobs = [queued("первый"), queued("второй")];
+        let ids: Vec<String> = jobs.iter().map(|job| job.id.clone()).collect();
+        for job in jobs {
+            assert!(state.pipeline.submit(job));
+        }
+        state.pipeline.request_stop();
+        state.ensure_worker();
+        assert!(
+            state
+                .pipeline
+                .wait_stopped(std::time::Duration::from_secs(10))
+                .await,
+            "the worker must exit after a stop request"
+        );
+        let handle = state.handle("demo").await.ok().expect("workspace handle");
+        let workspace = handle.read().await;
+        for id in &ids {
+            let record = workspace.doc_status(id).expect("status row");
+            assert_eq!(record.status, DocStatus::Failed);
+            assert!(record.error_msg.as_deref().unwrap().contains("stopped"));
+        }
+        assert!(workspace.documents().is_empty(), "nothing was indexed");
+        drop(workspace);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn an_idle_worker_exits_on_a_stop_request() {
+        let (state, root) = stop_state("idle");
+        state.ensure_worker();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        state.pipeline.request_stop();
+        assert!(
+            state
+                .pipeline
+                .wait_stopped(std::time::Duration::from_secs(5))
+                .await
+        );
+        let rejected = enqueue(
+            &state,
+            "demo",
+            "track-late".into(),
+            vec![PendingDocument {
+                input: DocumentInput::Text("поздний".into()),
+                source: "late.txt".into(),
+                metadata: DocumentMeta::default(),
+                options: IndexOptions::default(),
+            }],
+            false,
+        )
+        .await;
+        assert!(rejected.is_err(), "no new work after a stop request");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn descriptions_are_inlined_and_table_safe() {

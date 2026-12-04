@@ -1010,7 +1010,11 @@ pub(crate) fn cmd_serve(args: ServeArgs) -> Result<()> {
         .enable_all()
         .build()
         .map_err(|error| rustrag::Error::Message(format!("runtime error: {error}")))?;
-    runtime.block_on(async { rustrag::api::serve(state, &args.addr).await })
+    let result = runtime.block_on(async { rustrag::api::serve(state, &args.addr).await });
+    // Leftover tasks (a streamed answer, a blocking query) must not hold the
+    // exit after a graceful stop.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(5));
+    result
 }
 
 mod migrate;
