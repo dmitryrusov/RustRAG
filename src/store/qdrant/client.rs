@@ -704,7 +704,6 @@ fn vector_hash(record: &VectorRecord) -> String {
     md5_hex(&bytes)
 }
 
-
 /// Decode scroll or search points into records, ordered by payload `ord`.
 fn decode_points(points: &[Value]) -> Result<Vec<(u64, VectorRecord)>> {
     let mut out = Vec::with_capacity(points.len());

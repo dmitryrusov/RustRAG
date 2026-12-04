@@ -105,19 +105,14 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
                 let _ = reply.send(runtime.block_on(load(&pool, &workspace, Some(as_of))));
             }
             Command::LoadNames(names, as_of, reply) => {
-                let _ = reply.send(runtime.block_on(load_names(
-                    &pool, &workspace, &names, as_of,
-                )));
+                let _ = reply.send(runtime.block_on(load_names(&pool, &workspace, &names, as_of)));
             }
             Command::LoadIncident(names, as_of, reply) => {
-                let _ = reply.send(runtime.block_on(load_incident(
-                    &pool, &workspace, &names, as_of,
-                )));
+                let _ =
+                    reply.send(runtime.block_on(load_incident(&pool, &workspace, &names, as_of)));
             }
             Command::TopGraph(nodes, edges, reply) => {
-                let _ = reply.send(runtime.block_on(top_graph(
-                    &pool, &workspace, nodes, edges,
-                )));
+                let _ = reply.send(runtime.block_on(top_graph(&pool, &workspace, nodes, edges)));
             }
             Command::Save(entities, relations, reply) => {
                 let _ =

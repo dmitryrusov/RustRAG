@@ -49,10 +49,7 @@ async fn search(
     Json(json!({ "result": result, "status": "ok", "time": 0.0 }))
 }
 
-async fn scroll(
-    State(state): State<Shared>,
-    Json(body): Json<Value>,
-) -> Json<Value> {
+async fn scroll(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
     let mut state = state.lock().unwrap();
     state.recorded.scrolls += 1;
     let ids: Vec<String> = body

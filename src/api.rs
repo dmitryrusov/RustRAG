@@ -41,8 +41,8 @@ use crate::store::{
 
 const UI: &str = include_str!("api/ui.html");
 
-mod auth;
 mod admin;
+mod auth;
 mod cache;
 mod compat;
 mod error;

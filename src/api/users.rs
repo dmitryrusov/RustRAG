@@ -232,9 +232,9 @@ fn now() -> u64 {
 
 fn validate_username(username: &str) -> Result<()> {
     let valid = (3..=32).contains(&username.len())
-        && username
-            .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-'));
+        && username.chars().all(|ch| {
+            ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-')
+        });
     if !valid {
         return Err(Error::Message(
             "username must be 3-32 characters of a-z, 0-9, '.', '_' or '-'".into(),

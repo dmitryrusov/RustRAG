@@ -393,8 +393,7 @@ pub(super) fn require_principal(
             role: crate::api::users::Role::Admin,
         });
     }
-    principal(state, headers)
-        .ok_or_else(|| ApiError::unauthorized("Not authenticated"))
+    principal(state, headers).ok_or_else(|| ApiError::unauthorized("Not authenticated"))
 }
 
 /// Require an admin session.

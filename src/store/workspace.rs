@@ -1053,13 +1053,14 @@ impl Workspace {
 
     /// Graph rows for a bounded UI view.
     ///
-    /// A workspace with an in-memory graph returns its rows. A workspace whose
-    /// graph lives in PostgreSQL returns the best-connected `max_nodes` and
-    /// their incident edges, or a `max_depth` expansion around `label`. The
-    /// cost follows the bounds, not the corpus, so the WebUI graph page works
-    /// on a full GOST collection without loading millions of rows.
+    /// A workspace with an in-memory graph returns its rows (merged by name and
+    /// pair). A workspace whose graph lives in PostgreSQL expands a bounded
+    /// neighbourhood: the best-connected node for an overview, or `label`
+    /// itself, for `max_depth` hops up to `max_nodes`. The cost follows the
+    /// bounds, not the corpus, so the WebUI graph page works on a full GOST
+    /// collection without loading millions of rows.
     ///
-    /// Neo4j is not used by this project any more; the slice is empty for it.
+    /// Neo4j keeps its in-memory behaviour through [`GraphStore`].
     pub fn graph_slice(
         &self,
         label: Option<&str>,
@@ -1067,56 +1068,54 @@ impl Workspace {
         max_nodes: usize,
     ) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
         if !self.entities.is_empty() || !self.relations.is_empty() {
-            return Ok((self.entities.clone(), self.relations.clone()));
+            return Ok((
+                merge_entities(self.entities.clone()),
+                merge_relations(self.relations.clone()),
+            ));
         }
         let Some(graph) = self.graph.as_ref() else {
             return Ok((Vec::new(), Vec::new()));
         };
         let max_nodes = max_nodes.clamp(1, 5000);
-        match label {
+        let root = match label {
             None | Some("") | Some("*") => {
-                graph.top_graph(max_nodes, max_nodes.saturating_mul(8))
+                // The overview starts at the best-connected node: the top nodes
+                // by degree rarely connect to each other, so a flat "top N"
+                // slice would show nodes without edges.
+                let (entities, _) = graph.top_graph(1, 0)?;
+                match entities.first() {
+                    Some(entity) => entity.name.clone(),
+                    None => return Ok((Vec::new(), Vec::new())),
+                }
             }
-            Some(name) => {
-                let mut entities = graph.load_names(&[name.to_string()], None)?;
-                let mut relations: Vec<StoredRelation> = Vec::new();
-                let mut seen_relations: std::collections::HashSet<(String, String, String)> =
-                    std::collections::HashSet::new();
-                let mut frontier = vec![name.to_string()];
-                let mut seen: std::collections::HashSet<String> =
-                    frontier.iter().cloned().collect();
-                for _ in 0..max_depth.clamp(1, 10) {
-                    let incident = graph.load_incident(&frontier, None)?;
-                    for relation in incident {
-                        let key = (
-                            relation.src.clone(),
-                            relation.tgt.clone(),
-                            relation.document_id.clone().unwrap_or_default(),
-                        );
-                        if seen_relations.insert(key) {
-                            relations.push(relation);
-                        }
-                    }
-                    let mut next = Vec::new();
-                    for relation in &relations {
-                        for neighbour in [&relation.src, &relation.tgt] {
-                            if seen.len() >= max_nodes {
-                                break;
-                            }
-                            if seen.insert(neighbour.clone()) {
-                                next.push(neighbour.clone());
-                            }
-                        }
-                    }
-                    if next.is_empty() {
+            Some(name) => name.to_string(),
+        };
+
+        let mut entities = graph.load_names(std::slice::from_ref(&root), None)?;
+        let mut relations: Vec<StoredRelation> = Vec::new();
+        let mut frontier = vec![root];
+        let mut seen: std::collections::HashSet<String> = frontier.iter().cloned().collect();
+        for _ in 0..max_depth.clamp(1, 10) {
+            let incident = graph.load_incident(&frontier, None)?;
+            relations.extend(incident);
+            let mut next = Vec::new();
+            for relation in &relations {
+                for neighbour in [&relation.src, &relation.tgt] {
+                    if seen.len() >= max_nodes {
                         break;
                     }
-                    entities.extend(graph.load_names(&next, None)?);
-                    frontier = next;
+                    if seen.insert(neighbour.clone()) {
+                        next.push(neighbour.clone());
+                    }
                 }
-                Ok((entities, relations))
             }
+            if next.is_empty() {
+                break;
+            }
+            entities.extend(graph.load_names(&next, None)?);
+            frontier = next;
         }
+        Ok((merge_entities(entities), merge_relations(relations)))
     }
 
     /// True for a date-filtered, read-only view.
@@ -1263,6 +1262,73 @@ pub fn window_meta(window: Window) -> DocumentMeta {
         edition: None,
         content_hash: None,
     }
+}
+
+/// Collapse entity occurrences that share a name into one row.
+fn merge_entities(rows: Vec<StoredEntity>) -> Vec<StoredEntity> {
+    let mut merged: Vec<StoredEntity> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    for mut row in rows {
+        match positions.get(&row.name) {
+            Some(&index) => {
+                let existing = &mut merged[index];
+                if existing.description.is_empty() {
+                    existing.description = std::mem::take(&mut row.description);
+                }
+                if existing.entity_type.is_empty() {
+                    existing.entity_type = std::mem::take(&mut row.entity_type);
+                }
+                if existing.file_path.is_empty() {
+                    existing.file_path = std::mem::take(&mut row.file_path);
+                }
+                for id in row.source_ids {
+                    if !existing.source_ids.contains(&id) {
+                        existing.source_ids.push(id);
+                    }
+                }
+                existing.window.merge(&row.window);
+            }
+            None => {
+                positions.insert(row.name.clone(), merged.len());
+                merged.push(row);
+            }
+        }
+    }
+    merged
+}
+
+/// Collapse relation rows that share an endpoint pair into one row.
+fn merge_relations(rows: Vec<StoredRelation>) -> Vec<StoredRelation> {
+    let mut merged: Vec<StoredRelation> = Vec::new();
+    let mut positions: HashMap<(String, String), usize> = HashMap::new();
+    for mut row in rows {
+        let key = crate::retrieval::graph::pair_key(&row.src, &row.tgt);
+        match positions.get(&key) {
+            Some(&index) => {
+                let existing = &mut merged[index];
+                if existing.description.is_empty() {
+                    existing.description = std::mem::take(&mut row.description);
+                }
+                if existing.keywords.is_empty() {
+                    existing.keywords = std::mem::take(&mut row.keywords);
+                }
+                if existing.weight < row.weight {
+                    existing.weight = row.weight;
+                }
+                for id in row.source_ids {
+                    if !existing.source_ids.contains(&id) {
+                        existing.source_ids.push(id);
+                    }
+                }
+                existing.window.merge(&row.window);
+            }
+            None => {
+                positions.insert(key, merged.len());
+                merged.push(row);
+            }
+        }
+    }
+    merged
 }
 
 #[cfg(test)]

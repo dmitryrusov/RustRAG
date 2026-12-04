@@ -147,7 +147,8 @@ impl GraphStore {
                     *degree.entry(relation.tgt.clone()).or_insert(0) += 1;
                 }
                 let mut names: Vec<(String, usize)> = degree.into_iter().collect();
-                names.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+                names
+                    .sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
                 names.truncate(max_nodes);
                 let wanted: std::collections::HashSet<String> =
                     names.into_iter().map(|(name, _)| name).collect();

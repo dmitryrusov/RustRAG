@@ -37,11 +37,7 @@ enum Command {
         Sender<Result<(Vec<StoredEntity>, Vec<StoredRelation>)>>,
     ),
     /// Entity occurrences of the named entities only.
-    LoadNames(
-        Vec<String>,
-        Option<Date>,
-        Sender<Result<Vec<StoredEntity>>>,
-    ),
+    LoadNames(Vec<String>, Option<Date>, Sender<Result<Vec<StoredEntity>>>),
     /// Relations with an endpoint among the named entities.
     LoadIncident(
         Vec<String>,

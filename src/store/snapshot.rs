@@ -189,12 +189,7 @@ impl Workspace {
         }
 
         Ok(build_snapshot(
-            as_of,
-            threshold,
-            &records,
-            &chunks,
-            &entities,
-            &relations,
+            as_of, threshold, &records, &chunks, &entities, &relations,
         ))
     }
 
