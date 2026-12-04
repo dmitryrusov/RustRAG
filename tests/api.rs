@@ -1530,3 +1530,84 @@ async fn failed_logins_are_limited_and_do_not_block_the_server() {
     assert_eq!(status, StatusCode::OK);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn all_dates_retrieval_sees_every_edition() {
+    let (app, root) = app("all-dates-retrieval");
+    for (source, edition, text) in [
+        (
+            "docs/old.txt",
+            "2020-01-01",
+            "Статья 395. Должник платит проценты.",
+        ),
+        (
+            "docs/new.txt",
+            "2024-01-01",
+            "Статья 395. Должник не платит проценты.",
+        ),
+    ] {
+        let (status, body) = call(
+            &app,
+            "POST",
+            "/workspaces/demo/index",
+            Some(json!({
+                "source": source,
+                "text": text,
+                "metadata": {"work": "gk_rf_395", "code": "gk_rf", "edition": edition},
+                "size": 80,
+                "overlap": 10
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let (_, found) = call(
+        &app,
+        "POST",
+        "/workspaces/demo/query",
+        Some(json!({"query": "должник проценты", "all_dates": true})),
+    )
+    .await;
+    let ids: Vec<String> = found["bm25"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["chunk_id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids.len(), 2, "{found}");
+    let vectors: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"kind": "chunk", "id": id, "vector": [1.0, 0.0]}))
+        .collect();
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/workspaces/demo/records",
+        Some(json!({"vectors": vectors})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let chunks = |all_dates: bool| {
+        let app = app.clone();
+        async move {
+            let (status, result) = call(
+                &app,
+                "POST",
+                "/workspaces/demo/query",
+                Some(json!({
+                    "query": "должник проценты",
+                    "mode": "naive",
+                    "query_vector": [1.0, 0.0],
+                    "all_dates": all_dates
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            result["retrieval"]["chunks"].as_array().unwrap().len()
+        }
+    };
+    assert_eq!(chunks(false).await, 1);
+    assert_eq!(chunks(true).await, 2);
+    let _ = fs::remove_dir_all(&root);
+}

@@ -1625,7 +1625,7 @@ fn query_view(
         .collect();
 
     let date = if request.all_dates {
-        Date::new(9999, 12, 31).map_err(ApiError::from)?
+        Date::ALL
     } else {
         as_of.unwrap_or_else(Date::today)
     };

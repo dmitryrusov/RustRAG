@@ -148,7 +148,7 @@ impl Workspace {
         // transfers ids only: a several-times over-fetch costs a few hundred
         // kilobytes instead of tens of megabytes of float vectors.
         let fetch = limit.saturating_mul(ANN_OVERFETCH).min(ANN_MAX_FETCH);
-        let candidates = store.search_ids(&unique, fetch, Some(as_of))?;
+        let candidates = store.search_ids(&unique, fetch, as_of.bound())?;
 
         // Candidates arrive best score first, so the limit keeps the closest
         // points of each kind. The requested limit bounds every branch, so a
@@ -190,13 +190,13 @@ impl Workspace {
                 let mut entities = if entity_names.is_empty() {
                     Vec::new()
                 } else {
-                    graph.load_names(&entity_names, Some(as_of))?
+                    graph.load_names(&entity_names, as_of.bound())?
                 };
                 // Only the entities the local branch will select contribute
                 // incident edges, and they get the edges it ranks highest.
                 let local =
                     local_entity_names(&records, &entities, as_of, threshold, options, query);
-                let (mut relations, degrees) = graph.load_ranked_incident(&local, Some(as_of))?;
+                let (mut relations, degrees) = graph.load_ranked_incident(&local, as_of.bound())?;
                 // A relation candidate whose pair is not among those edges is
                 // read by pair, so it reaches the global branch complete.
                 let loaded: HashSet<(String, String)> = relations
@@ -213,7 +213,7 @@ impl Workspace {
                     .cloned()
                     .collect();
                 if !pairs.is_empty() {
-                    relations.extend(graph.load_pairs(&pairs, Some(as_of))?);
+                    relations.extend(graph.load_pairs(&pairs, as_of.bound())?);
                 }
                 // Entities are selected as candidates (the local branch) or as
                 // the ends of relation candidates (the global branch); the far
@@ -229,7 +229,7 @@ impl Workspace {
                 }
                 endpoints.sort();
                 if !endpoints.is_empty() {
-                    entities.extend(graph.load_names(&endpoints, Some(as_of))?);
+                    entities.extend(graph.load_names(&endpoints, as_of.bound())?);
                 }
                 // The slice holds only some edges of a node; the degrees of the
                 // local entities and their neighbours, which the ranking uses,
@@ -1064,5 +1064,24 @@ mod tests {
         let snapshot = build_snapshot(date("2021-06-01"), 0.0, &records, &chunks, &[], &[]);
         assert_eq!(snapshot.chunks.len(), 1);
         assert!(snapshot.chunks.get("old").is_some());
+    }
+
+    #[test]
+    fn the_all_dates_snapshot_keeps_every_edition() {
+        let mut old = chunk("old", "2020-01-01");
+        old.window.valid_to = Some(date("2022-01-01"));
+        let chunks = vec![old, chunk("new", "2022-01-01")];
+        let mut ended = entity("steel", "2020-01-01", &["old"]);
+        ended.window.valid_to = Some(date("2022-01-01"));
+        let entities = vec![ended, entity("steel", "2022-01-01", &["new"])];
+        let records = vec![
+            vector(VectorKind::Chunk, "old", 1.0),
+            vector(VectorKind::Chunk, "new", 1.0),
+        ];
+        let today = build_snapshot(Date::today(), 0.0, &records, &chunks, &entities, &[]);
+        assert_eq!(today.chunks.len(), 1);
+        let all = build_snapshot(Date::ALL, 0.0, &records, &chunks, &entities, &[]);
+        assert_eq!(all.chunks.len(), 2);
+        assert_eq!(all.graph.entity("steel").unwrap().source_ids.len(), 2);
     }
 }

@@ -34,7 +34,9 @@ impl Window {
 
     /// True when `date` falls inside the window.
     pub fn is_valid_on(&self, date: Date) -> bool {
-        self.valid_from.is_none_or(|from| from <= date) && self.valid_to.is_none_or(|to| date < to)
+        date == Date::ALL
+            || (self.valid_from.is_none_or(|from| from <= date)
+                && self.valid_to.is_none_or(|to| date < to))
     }
 
     /// Extend this window with another one.

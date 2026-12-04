@@ -46,6 +46,15 @@ use crate::normalize::Normalizer;
 pub struct Date(u32);
 
 impl Date {
+    /// Stands for every date: a window is valid on it whatever its bounds, and
+    /// a store is queried without a date filter (see [`Date::bound`]).
+    pub const ALL: Date = Date(99_991_231);
+
+    /// The date as a store filter: `None` for [`Date::ALL`].
+    pub fn bound(self) -> Option<Date> {
+        (self != Self::ALL).then_some(self)
+    }
+
     /// Build a date, rejecting impossible values.
     ///
     /// # Errors
@@ -245,8 +254,9 @@ impl DocumentMeta {
 
     /// True when `date` falls inside the declared window.
     pub fn is_valid_on(&self, date: Date) -> bool {
-        self.effective_from().is_none_or(|from| from <= date)
-            && self.valid_to.is_none_or(|to| date < to)
+        date == Date::ALL
+            || (self.effective_from().is_none_or(|from| from <= date)
+                && self.valid_to.is_none_or(|to| date < to))
     }
 
     /// Split leading front matter from the body.

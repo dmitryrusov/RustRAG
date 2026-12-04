@@ -244,6 +244,18 @@ All notable changes to RustRAG are documented here.
   deleted. The old statement checked every name and, on a freshly written
   graph without statistics, ran as a nested loop over all edges.
 
+### All dates
+
+- `all_dates` on `/workspaces/{name}/query` now means every edition for the
+  graph and the vectors too. It searched the BM25 index over all editions but
+  built the graph and the vector snapshot for `9999-12-31`, which dropped every
+  edition that had ended. `Date::ALL` stands for "no date filter": windows are
+  valid on it, and the Qdrant and graph stores are queried without a date.
+- `serve --store-url URL --workspace NAME` checks that the workspace exists by
+  reading its metadata row. It used to open the whole workspace, which read
+  every record and failed on the marker of an external vector store even with
+  `--vector-url` given.
+
 ### Indexing queue
 
 - What waits for the indexing worker is limited: 256 documents and 512 MB of

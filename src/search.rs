@@ -674,7 +674,9 @@ pub(crate) fn cmd_serve(args: ServeArgs) -> Result<()> {
         }
         if let Some(name) = &args.workspace {
             rustrag::store::validate_name(name)?;
-            rustrag::store::Workspace::open_postgres(url, name).map_err(|error| {
+            // Only the metadata row: opening the records would read the whole
+            // corpus and fail on the marker of an external vector store.
+            rustrag::store::Workspace::postgres_stamp(url, name).map_err(|error| {
                 rustrag::Error::Message(format!("cannot open workspace {name}: {error}"))
             })?;
         }
