@@ -16,8 +16,9 @@ use crate::store::workspace::Workspace;
 
 /// Extra candidates requested per ANN hit before the local date filter.
 ///
-/// The Qdrant payload carries no validity window, so superseded editions can
-/// occupy the top of the result; asking for a few times the limit keeps the
+/// Qdrant filters by the window envelope, and points written before the
+/// payload had a window are not filtered at all, so some candidates can still
+/// be invisible on the date; asking for a few times the limit keeps the
 /// visible candidate set at roughly the requested size.
 const ANN_OVERFETCH: usize = 4;
 
@@ -73,8 +74,9 @@ impl Workspace {
     /// three steps, each bounded by the candidate limit instead of the corpus:
     ///
     /// 1. Qdrant returns the top chunk, entity and relation candidates for
-    ///    every query vector (`low`, `high`, `query`); the date filter is
-    ///    applied locally because the payload has no validity window.
+    ///    every query vector (`low`, `high`, `query`) among the points whose
+    ///    payload window contains the date; the exact date filter is applied
+    ///    locally to the records.
     /// 2. The graph rows are fetched **by key**: candidate entities and their
     ///    incident edges, candidate relations by endpoint pair, and the
     ///    entities at the ends of all of them. The vectors of the candidates
@@ -138,11 +140,13 @@ impl Workspace {
             return Ok(build_snapshot(as_of, threshold, &[], &[], &[], &[]));
         }
 
-        // The payload carries no window, so the date filter runs here. The
-        // search transfers ids only: a several-times over-fetch costs a few
-        // hundred kilobytes instead of tens of megabytes of float vectors.
+        // Qdrant filters by the window in the payload; the records are still
+        // filtered here, because an entity or relation window is the envelope
+        // of its occurrences and older points have no window. The search
+        // transfers ids only: a several-times over-fetch costs a few hundred
+        // kilobytes instead of tens of megabytes of float vectors.
         let fetch = limit.saturating_mul(ANN_OVERFETCH).min(ANN_MAX_FETCH);
-        let candidates = store.search_ids(&unique, fetch)?;
+        let candidates = store.search_ids(&unique, fetch, Some(as_of))?;
 
         // Candidates arrive best score first, so the limit keeps the closest
         // points of each kind. The requested limit bounds every branch, so a

@@ -55,8 +55,23 @@ All notable changes to RustRAG are documented here.
   other kinds: for a real query 1018 of the 1024 nearest points were chunks,
   so the query got 3 entities where the exact path returned 40. On the gost
   workspace the overlap with the exact path is now 38-40 of 40 entities.
-  Queries with a past `as_of` still lose candidates: the validity window is not
-  in the Qdrant payload and is applied after the search.
+- The Qdrant payload carries the validity window of the record behind each point
+  (`valid_from`/`valid_to`, packed `YYYYMMDD`, open ends as `0`/`99999999`; for
+  an entity or relation the envelope of its occurrences), and the candidate
+  search filters by `as_of` in Qdrant. Before, the window was applied after the
+  search: for a past date the nearest points were later editions, and on the
+  gost workspace `as_of=2000-01-01` left 0-23 of 40 entities. Now 398 of 400
+  entities over ten queries match the exact path for 2000 and 399 of 400 for
+  2008. A save writes the window; a window that alone changed (a later edition
+  closed it) is a payload update without the vector, one request per distinct
+  window. Points written before have no window and are filtered locally as
+  before; `rustrag workspace sync-windows` writes the windows of an existing
+  collection from the payloads alone (gost: 165 821 points in 208 s).
+- A save creates the missing payload indexes `kind`, `rustrag`, `valid_from`
+  and `valid_to` (besides `id`).
+- The candidate search asks Qdrant for `hnsw_ef` = twice the limit. With the
+  default beam a kind-filtered search returned 33 of the exact top 64 entities
+  for one gost query; with it 64 of 64, at the same latency.
 - The Qdrant and Neo4j clients no longer keep idle connections. The client
   thread drives its runtime only inside a command, and Qdrant closes idle
   connections after about 5 seconds, so the first query after a pause failed

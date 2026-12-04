@@ -254,13 +254,20 @@ impl QdrantStore {
     /// found by several vectors keeps its best score; ties by `ord`).
     ///
     /// The over-fetch is cheap because the response carries only ids and kinds;
-    /// the caller filters by date and then reads the surviving vectors in one
-    /// filtered request.
-    pub(super) fn search_ids(&self, vectors: &[Vec<f32>], limit: usize) -> Result<Vec<Candidate>> {
+    /// the caller reads the surviving vectors in one filtered request. With
+    /// `as_of`, Qdrant keeps only points whose stored window contains the date;
+    /// the window of an entity or relation spans all its occurrences, so the
+    /// caller still filters the records exactly.
+    pub(super) fn search_ids(
+        &self,
+        vectors: &[Vec<f32>],
+        limit: usize,
+        as_of: Option<crate::edition::Date>,
+    ) -> Result<Vec<Candidate>> {
         if vectors.is_empty() {
             return Ok(Vec::new());
         }
-        self.ask(|reply| client::Command::SearchIds(vectors.to_vec(), limit, reply))
+        self.ask(|reply| client::Command::SearchIds(vectors.to_vec(), limit, as_of, reply))
     }
 
     /// Exact top `limit` vectors of `kind` among `ids` by cosine similarity to
@@ -286,10 +293,30 @@ impl QdrantStore {
     /// Reconcile the collection with `vectors`.
     ///
     /// Only new or changed points are upserted, and points whose logical id
-    /// disappeared are deleted; an unchanged workspace issues no write.
-    pub(super) fn save(&self, vectors: &[VectorRecord], dimension: Option<usize>) -> Result<()> {
+    /// disappeared are deleted; an unchanged workspace issues no write. A
+    /// point whose window alone changed gets a payload update, not an upsert.
+    /// `windows` is parallel to `vectors`.
+    pub(super) fn save(
+        &self,
+        vectors: &[VectorRecord],
+        windows: Vec<crate::store::records::Window>,
+        dimension: Option<usize>,
+    ) -> Result<()> {
         let vectors = vectors.to_vec();
-        self.ask(|reply| client::Command::Save(vectors, dimension, reply))
+        self.ask(|reply| client::Command::Save(vectors, windows, dimension, reply))
+    }
+
+    /// Write the windows of the listed points that are stored, without their
+    /// vectors; returns the number of points updated.
+    pub(super) fn sync_windows(
+        &self,
+        entries: Vec<(
+            crate::store::records::VectorKind,
+            String,
+            crate::store::records::Window,
+        )>,
+    ) -> Result<usize> {
+        self.ask(|reply| client::Command::SyncWindows(entries, reply))
     }
 
     /// Drop the collection; `true` when it existed.

@@ -63,6 +63,7 @@ async fn search(
     let mut hits: Vec<(f64, Value)> = source
         .iter()
         .filter(|point| wanted_kind.is_none_or(|kind| point["payload"]["kind"] == kind))
+        .filter(|point| in_window(&body["filter"], &point["payload"]))
         .map(|point| {
             let score = cosine(&query, &floats(&point["vector"]));
             let mut hit = point.clone();
@@ -74,6 +75,29 @@ async fn search(
     hits.sort_by(|a, b| b.0.total_cmp(&a.0));
     let result: Vec<Value> = hits.into_iter().take(limit).map(|(_, hit)| hit).collect();
     Json(json!({ "result": result, "status": "ok", "time": 0.0 }))
+}
+
+/// Like Qdrant, honour the nested `should` window conditions of the filter:
+/// `is_empty` (missing or null field) and an integer `range`.
+fn in_window(filter: &Value, payload: &Value) -> bool {
+    let Some(must) = filter["must"].as_array() else {
+        return true;
+    };
+    must.iter()
+        .filter_map(|condition| condition["should"].as_array())
+        .all(|should| {
+            should.iter().any(|condition| {
+                if let Some(key) = condition["is_empty"]["key"].as_str() {
+                    return payload.get(key).is_none_or(Value::is_null);
+                }
+                let key = condition["key"].as_str().unwrap();
+                let range = &condition["range"];
+                payload[key].as_u64().is_some_and(|value| {
+                    range["lte"].as_u64().is_none_or(|bound| value <= bound)
+                        && range["gt"].as_u64().is_none_or(|bound| value > bound)
+                })
+            })
+        })
 }
 
 fn cosine(left: &[f64], right: &[f64]) -> f64 {
@@ -345,8 +369,9 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
         "a deferred-vector workspace must refuse to save"
     );
 
-    // The 2022 edition is closed on this date. Qdrant has no window in its
-    // payload, so both editions come back and the local filter keeps one.
+    // The 2022 edition is not in force yet on this date. These points have no
+    // window in their payload (written before it existed), so both editions
+    // come back and the local filter keeps one.
     let query = [1.0f32, 0.0];
     let retrieval_query = RetrievalQuery {
         query_vector: Some(query.to_vec()),
@@ -387,6 +412,11 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
         // The search asks for a multiple of the limit so the local date filter
         // still leaves roughly `limit` candidates.
         assert_eq!(body["limit"], json!(8));
+        assert_eq!(
+            body["params"]["hnsw_ef"],
+            json!(16),
+            "a beam wider than the limit"
+        );
         assert_eq!(body["vector"], json!([1.0, 0.0]));
         assert_eq!(body["with_payload"], json!(true));
         assert_eq!(
@@ -397,14 +427,17 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
         let must = body["filter"]["must"].as_array().unwrap();
         assert_eq!(
             must.len(),
-            2,
-            "the workspace marker and the kind; the corpus-sized visible-id filter must be gone"
+            4,
+            "the workspace marker, the kind and the two window ends; the corpus-sized \
+             visible-id filter must be gone"
         );
         assert_eq!(
             must[0],
             json!({ "key": "rustrag", "match": { "value": true } })
         );
         assert_eq!(must[1]["key"], "kind");
+        assert_eq!(must[2]["should"][1]["range"]["lte"], json!(20210601));
+        assert_eq!(must[3]["should"][1]["range"]["gt"], json!(20210601));
         kinds.push(must[1]["match"]["value"].as_str().unwrap().to_string());
     }
     kinds.sort();
@@ -413,6 +446,64 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
 
     drop(workspace);
     drop(mock);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// The closest points of a past date can all be later editions. Without a
+/// window in the payload they fill the over-fetch and the local filter leaves
+/// nothing; with it Qdrant skips them and the edition in force is found.
+#[test]
+fn ann_past_date_is_filtered_in_qdrant_not_after_the_fetch() {
+    let collection = "rustrag_ann_window";
+    let (root, ids) = seeded_workspace("window", collection);
+    let date = Date::parse("2021-06-01").unwrap();
+    let query = [1.0f32, 0.0];
+    let retrieval_query = RetrievalQuery {
+        query_vector: Some(query.to_vec()),
+        ..Default::default()
+    };
+    let points = |with_window: bool| -> Vec<Value> {
+        // Later edition: six chunks closer to the query than the old one.
+        let mut points: Vec<Value> = (0..6u64)
+            .map(|index| {
+                let mut later = point(&format!("chunk-later-{index}"), 10 + index, [1.0, 0.01]);
+                if with_window {
+                    later["payload"]["valid_from"] = json!(20220101);
+                    later["payload"]["valid_to"] = json!(99_999_999);
+                }
+                later
+            })
+            .collect();
+        let mut old = point(&ids[0], 0, [0.6, 0.8]);
+        if with_window {
+            old["payload"]["valid_from"] = json!(20200101);
+            old["payload"]["valid_to"] = json!(20220101);
+        }
+        points.push(old);
+        points
+    };
+    let chunk_ids = |points: Vec<Value>| -> Vec<String> {
+        let mock = Mock::start(points);
+        let config = VectorStoreConfig::new(&mock.address)
+            .with_collection(collection)
+            .with_ann(true)
+            .with_ann_limit(1);
+        let workspace = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
+        let snapshot = workspace
+            .ann_snapshot(date, 0.0, &RetrievalOptions::default(), &retrieval_query, 1)
+            .unwrap();
+        snapshot
+            .chunks
+            .query(&query, 10)
+            .into_iter()
+            .map(|hit| hit.payload.id.clone())
+            .collect()
+    };
+    assert!(
+        chunk_ids(points(false)).is_empty(),
+        "without a window the later edition fills the over-fetch"
+    );
+    assert_eq!(chunk_ids(points(true)), [ids[0].clone()]);
     let _ = fs::remove_dir_all(root);
 }
 

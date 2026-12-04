@@ -17,21 +17,50 @@
 //! payload only for a whole point set, so a per-point `ord` move would be one
 //! request per point. Re-upserting a moved point is cheaper than that and still
 //! leaves every unmoved point untouched.
+//!
+//! The payload also carries the validity window of the record behind the point
+//! (`valid_from`/`valid_to`, packed `YYYYMMDD`), so an approximate search can
+//! filter by date inside Qdrant. An open end is stored as a sentinel; a point
+//! written before the window existed has no such fields and passes the filter.
+//! Many points share one window, so a window change is one payload request per
+//! distinct window, without the vectors.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use super::{Candidate, VectorStoreConfig};
+use crate::edition::Date;
 use crate::error::{Error, Result};
 use crate::ids::md5_hex;
-use crate::store::records::{VectorKind, VectorRecord};
+use crate::store::records::{VectorKind, VectorRecord, Window};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const BATCH: usize = 256;
+/// HNSW beam width of a candidate search, as a multiple of its limit.
+///
+/// With Qdrant's default (`ef = limit`) a kind-filtered search on the GOST
+/// corpus (165 thousand points) returned only 33 of the exact top 64 entities
+/// for one query; twice the limit gave 64 of 64 at the same latency.
+const SEARCH_EF_FACTOR: usize = 2;
+/// Point ids per set-payload request.
+const PAYLOAD_BATCH: usize = 1024;
+/// Stored `valid_from` of a window open at the start.
+const OPEN_FROM: u64 = 0;
+/// Stored `valid_to` of a window open at the end; above every packed date.
+const OPEN_TO: u64 = 99_999_999;
+/// Payload indexes a save makes sure of: the logical id (visible scroll), the
+/// kind and the marker (per-kind search), and the window (date filter).
+const PAYLOAD_INDEXES: [(&str, &str); 5] = [
+    ("id", "keyword"),
+    ("kind", "keyword"),
+    ("rustrag", "bool"),
+    ("valid_from", "integer"),
+    ("valid_to", "integer"),
+];
 /// Visible ids per filtered scroll; bounds the JSON request body.
 const FILTER_BATCH: usize = 2048;
 /// Point ids per `has_id` sub-search of [`Client::search_within`].
@@ -63,10 +92,12 @@ pub(super) enum Command {
         Vec<String>,
         std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
     ),
-    /// Approximate top candidates without their vectors: ids and kinds only.
+    /// Approximate top candidates without their vectors: ids and kinds only,
+    /// restricted to points whose window contains the date.
     SearchIds(
         Vec<Vec<f32>>,
         usize,
+        Option<Date>,
         std::sync::mpsc::Sender<Result<Vec<Candidate>>>,
     ),
     /// Exact top points among the listed logical ids, with their vectors.
@@ -77,11 +108,19 @@ pub(super) enum Command {
         usize,
         std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
     ),
-    /// Replace every point; `None` means the workspace has no vectors.
+    /// Replace every point; the windows are parallel to the vectors; `None`
+    /// means the workspace has no vectors.
     Save(
         Vec<VectorRecord>,
+        Vec<Window>,
         Option<usize>,
         std::sync::mpsc::Sender<Result<()>>,
+    ),
+    /// Write the windows of existing points without touching their vectors;
+    /// the reply is the number of points updated.
+    SyncWindows(
+        Vec<(VectorKind, String, Window)>,
+        std::sync::mpsc::Sender<Result<usize>>,
     ),
     /// Drop the collection; the reply says whether it existed.
     Delete(std::sync::mpsc::Sender<Result<bool>>),
@@ -194,7 +233,16 @@ impl Client {
     /// The search transfers no vectors, so a large over-fetch costs a few
     /// hundred kilobytes instead of tens of megabytes. The caller resolves the
     /// surviving ids into vectors with one filtered read.
-    async fn search_ids(&self, vectors: &[Vec<f32>], limit: usize) -> Result<Vec<Candidate>> {
+    ///
+    /// With `as_of`, Qdrant drops the points whose window excludes the date
+    /// before ranking: otherwise the closest points of a past date can all be
+    /// later editions, and nothing survives the local filter.
+    async fn search_ids(
+        &self,
+        vectors: &[Vec<f32>],
+        limit: usize,
+        as_of: Option<Date>,
+    ) -> Result<Vec<Candidate>> {
         if vectors.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
@@ -211,7 +259,8 @@ impl Client {
                     "limit": limit,
                     "with_payload": true,
                     "with_vector": false,
-                    "filter": kind_filter(kind),
+                    "filter": search_filter(kind, as_of),
+                    "params": { "hnsw_ef": limit.saturating_mul(SEARCH_EF_FACTOR) },
                 });
                 let response = match self
                     .post_optional(&self.collection_path("/points/search"), body)
@@ -320,7 +369,19 @@ impl Client {
         Ok(scored.into_iter().map(|(_, record)| record).collect())
     }
 
-    async fn save(&self, vectors: &[VectorRecord], dimension: Option<usize>) -> Result<()> {
+    async fn save(
+        &self,
+        vectors: &[VectorRecord],
+        windows: &[Window],
+        dimension: Option<usize>,
+    ) -> Result<()> {
+        if windows.len() != vectors.len() {
+            return Err(Error::Message(format!(
+                "qdrant: {} windows for {} vectors",
+                windows.len(),
+                vectors.len()
+            )));
+        }
         let actual = vectors.first().map(|record| record.vector.len());
         if let Some(size) = dimension {
             if actual.is_some_and(|actual| actual != size) {
@@ -354,15 +415,23 @@ impl Client {
 
         let mut desired: HashSet<(String, String)> = HashSet::with_capacity(vectors.len());
         let mut writes: Vec<usize> = Vec::new();
+        let mut moved_windows: Vec<(String, (u64, u64))> = Vec::new();
         for (index, record) in vectors.iter().enumerate() {
             let key = (kind_str(record.kind).to_string(), record.id.clone());
             desired.insert(key.clone());
             let hash = vector_hash(record);
+            let window = stored_window(&windows[index]);
             match existing.get(&key) {
-                // Same content and same position: nothing to write.
+                // Same content and same position: at most the window changed
+                // (a later edition closed it), which needs no vector.
                 Some(state)
                     if state.hash.as_deref() == Some(hash.as_str())
-                        && state.ord == index as u64 => {}
+                        && state.ord == index as u64 =>
+                {
+                    if state.window != Some(window) {
+                        moved_windows.push((state.uuid.clone(), window));
+                    }
+                }
                 // Same content, new position, or new/changed point: upsert.
                 _ => writes.push(index),
             }
@@ -380,6 +449,7 @@ impl Client {
                 .iter()
                 .map(|&index| {
                     let record = &vectors[index];
+                    let (valid_from, valid_to) = stored_window(&windows[index]);
                     json!({
                         "id": point_id(record.kind, &record.id),
                         "vector": record.vector,
@@ -389,6 +459,8 @@ impl Client {
                             "kind": kind_str(record.kind),
                             "ord": index as u64,
                             "hash": vector_hash(record),
+                            "valid_from": valid_from,
+                            "valid_to": valid_to,
                         }
                     })
                 })
@@ -401,6 +473,61 @@ impl Client {
                 .await?;
             if response.get("status").and_then(Value::as_str) == Some("error") {
                 return Err(Error::Message("qdrant: point upsert failed".into()));
+            }
+        }
+        self.set_windows(moved_windows).await?;
+        Ok(())
+    }
+
+    /// Write the windows of the listed logical points that exist and differ.
+    ///
+    /// Reads the payloads only, so a collection written before the window
+    /// existed is upgraded without loading or re-sending a vector. Listed
+    /// points that are not stored are ignored.
+    async fn sync_windows(&self, entries: &[(VectorKind, String, Window)]) -> Result<usize> {
+        let Some(info) = self.collection_info().await? else {
+            return Ok(0);
+        };
+        self.ensure_indexes(&info).await?;
+        let wanted: HashMap<(&'static str, &str), (u64, u64)> = entries
+            .iter()
+            .map(|(kind, id, window)| ((kind_str(*kind), id.as_str()), stored_window(window)))
+            .collect();
+        let mut updates = Vec::new();
+        for state in self.scroll_states().await? {
+            let Some(&window) = wanted.get(&(kind_str(state.kind), state.id.as_str())) else {
+                continue;
+            };
+            if state.window != Some(window) {
+                updates.push((state.uuid, window));
+            }
+        }
+        let updated = updates.len();
+        self.set_windows(updates).await?;
+        Ok(updated)
+    }
+
+    /// Set `valid_from`/`valid_to` of points by physical id, one request per
+    /// distinct window and id batch.
+    async fn set_windows(&self, updates: Vec<(String, (u64, u64))>) -> Result<()> {
+        let mut groups: BTreeMap<(u64, u64), Vec<String>> = BTreeMap::new();
+        for (uuid, window) in updates {
+            groups.entry(window).or_default().push(uuid);
+        }
+        for ((valid_from, valid_to), points) in groups {
+            for batch in points.chunks(PAYLOAD_BATCH) {
+                let response = self
+                    .post(
+                        &format!("{}?wait=true", self.collection_path("/points/payload")),
+                        json!({
+                            "payload": { "valid_from": valid_from, "valid_to": valid_to },
+                            "points": batch,
+                        }),
+                    )
+                    .await?;
+                if response.get("status").and_then(Value::as_str) == Some("error") {
+                    return Err(Error::Message("qdrant: set payload failed".into()));
+                }
             }
         }
         Ok(())
@@ -498,22 +625,23 @@ impl Client {
             .is_some())
     }
 
+    async fn collection_info(&self) -> Result<Option<Value>> {
+        self.send_optional(self.authorize(self.http.get(format!(
+            "{}{}",
+            self.base,
+            self.collection_path("")
+        ))))
+        .await
+    }
+
     async fn ensure_collection(&self, size: usize) -> Result<()> {
-        let Some(info) = self
-            .send_optional(self.authorize(self.http.get(format!(
-                "{}{}",
-                self.base,
-                self.collection_path("")
-            ))))
-            .await?
-        else {
+        let Some(info) = self.collection_info().await? else {
             self.put(
                 &self.collection_path(""),
                 json!({ "vectors": { "size": size, "distance": "Cosine" } }),
             )
             .await?;
-            self.create_id_index().await?;
-            return Ok(());
+            return self.ensure_indexes(&Value::Null).await;
         };
         let existing = info
             .get("result")
@@ -538,28 +666,30 @@ impl Client {
                 )))
             }
         }
-        let indexed = info
-            .get("result")
-            .and_then(|result| result.get("payload_schema"))
-            .and_then(|schema| schema.get("id"))
-            .is_some();
-        if !indexed {
-            self.create_id_index().await?;
-        }
-        Ok(())
+        self.ensure_indexes(&info).await
     }
 
-    /// Index the logical id so a visible scroll does not scan every point.
+    /// Create the payload indexes that `info` (a collection description) does
+    /// not list.
     ///
-    /// Creating the keyword index is idempotent, so an older collection is
-    /// upgraded on its next save. Without the index Qdrant still filters by
-    /// scanning, but strict mode would reject the request.
-    async fn create_id_index(&self) -> Result<()> {
-        self.put(
-            &format!("{}?wait=true", self.collection_path("/index")),
-            json!({ "field_name": "id", "field_schema": "keyword" }),
-        )
-        .await?;
+    /// Without them Qdrant still filters, by scanning, but strict mode would
+    /// reject the request and a narrow window filter can starve the HNSW
+    /// search. Creating an index is idempotent, so an older collection is
+    /// upgraded on its next save.
+    async fn ensure_indexes(&self, info: &Value) -> Result<()> {
+        let schema = info
+            .get("result")
+            .and_then(|result| result.get("payload_schema"));
+        for (field, kind) in PAYLOAD_INDEXES {
+            if schema.and_then(|schema| schema.get(field)).is_some() {
+                continue;
+            }
+            self.put(
+                &format!("{}?wait=true", self.collection_path("/index")),
+                json!({ "field_name": field, "field_schema": kind }),
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -680,15 +810,18 @@ fn worker(url: String, api_key: Option<String>, collection: String, rx: Receiver
             Command::LoadFiltered(ids, reply) => {
                 let _ = reply.send(runtime.block_on(client.load_filtered(&ids)));
             }
-            Command::SearchIds(vectors, limit, reply) => {
-                let _ = reply.send(runtime.block_on(client.search_ids(&vectors, limit)));
+            Command::SearchIds(vectors, limit, as_of, reply) => {
+                let _ = reply.send(runtime.block_on(client.search_ids(&vectors, limit, as_of)));
             }
             Command::SearchWithin(vector, kind, ids, limit, reply) => {
                 let _ =
                     reply.send(runtime.block_on(client.search_within(&vector, kind, &ids, limit)));
             }
-            Command::Save(vectors, dimension, reply) => {
-                let _ = reply.send(runtime.block_on(client.save(&vectors, dimension)));
+            Command::Save(vectors, windows, dimension, reply) => {
+                let _ = reply.send(runtime.block_on(client.save(&vectors, &windows, dimension)));
+            }
+            Command::SyncWindows(entries, reply) => {
+                let _ = reply.send(runtime.block_on(client.sync_windows(&entries)));
             }
             Command::Delete(reply) => {
                 let _ = reply.send(runtime.block_on(client.delete_collection()));
@@ -706,13 +839,16 @@ fn reject(command: Command, message: &str) {
         Command::LoadFiltered(_, reply) => {
             let _ = reply.send(Err(error()));
         }
-        Command::SearchIds(_, _, reply) => {
+        Command::SearchIds(_, _, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::SearchWithin(_, _, _, _, reply) => {
             let _ = reply.send(Err(error()));
         }
-        Command::Save(_, _, reply) => {
+        Command::Save(_, _, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::SyncWindows(_, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::Delete(reply) => {
@@ -753,12 +889,40 @@ fn workspace_filter() -> Value {
     json!({ "must": [{ "key": "rustrag", "match": { "value": true } }] })
 }
 
-/// Filter selecting this workspace's points of one kind.
-fn kind_filter(kind: VectorKind) -> Value {
-    json!({ "must": [
-        { "key": "rustrag", "match": { "value": true } },
-        { "key": "kind", "match": { "value": kind_str(kind) } },
-    ] })
+/// Filter selecting this workspace's points of one kind, and with `as_of`
+/// only those whose window contains the date.
+///
+/// A point without window fields (written before they existed) matches: it
+/// is filtered locally, as before.
+fn search_filter(kind: VectorKind, as_of: Option<Date>) -> Value {
+    let mut must = vec![
+        json!({ "key": "rustrag", "match": { "value": true } }),
+        json!({ "key": "kind", "match": { "value": kind_str(kind) } }),
+    ];
+    if let Some(date) = as_of {
+        let date = u64::from(date.compact());
+        must.push(json!({ "should": [
+            { "is_empty": { "key": "valid_from" } },
+            { "key": "valid_from", "range": { "lte": date } },
+        ] }));
+        must.push(json!({ "should": [
+            { "is_empty": { "key": "valid_to" } },
+            { "key": "valid_to", "range": { "gt": date } },
+        ] }));
+    }
+    json!({ "must": must })
+}
+
+/// Payload form of a window: packed dates, open ends as sentinels.
+fn stored_window(window: &Window) -> (u64, u64) {
+    (
+        window
+            .valid_from
+            .map_or(OPEN_FROM, |date| u64::from(date.compact())),
+        window
+            .valid_to
+            .map_or(OPEN_TO, |date| u64::from(date.compact())),
+    )
 }
 
 /// Stored payload of one point, without its vector.
@@ -768,6 +932,8 @@ pub(super) struct PointState {
     id: String,
     ord: u64,
     hash: Option<String>,
+    /// Stored window; `None` for a point written before the window existed.
+    window: Option<(u64, u64)>,
 }
 
 /// Decode a scroll page item into its payload state.
@@ -795,6 +961,10 @@ fn decode_state(point: &Value) -> Result<PointState> {
             .get("hash")
             .and_then(Value::as_str)
             .map(str::to_string),
+        window: payload
+            .get("valid_from")
+            .and_then(Value::as_u64)
+            .zip(payload.get("valid_to").and_then(Value::as_u64)),
     })
 }
 
@@ -991,6 +1161,41 @@ mod tests {
         let filter = visible_filter(&ids);
         assert_eq!(filter["must"][0]["key"], "id");
         assert_eq!(filter["must"][0]["match"]["any"], json!(ids));
+    }
+
+    #[test]
+    fn the_search_filter_keeps_points_in_force_and_points_without_a_window() {
+        let plain = search_filter(VectorKind::Entity, None);
+        assert_eq!(plain["must"].as_array().unwrap().len(), 2);
+        assert_eq!(plain["must"][1]["match"]["value"], "entity");
+
+        let dated = search_filter(VectorKind::Chunk, Some(Date::parse("2008-03-01").unwrap()));
+        let must = dated["must"].as_array().unwrap();
+        assert_eq!(must.len(), 4);
+        assert_eq!(
+            must[2]["should"],
+            json!([
+                { "is_empty": { "key": "valid_from" } },
+                { "key": "valid_from", "range": { "lte": 20080301 } },
+            ])
+        );
+        assert_eq!(
+            must[3]["should"],
+            json!([
+                { "is_empty": { "key": "valid_to" } },
+                { "key": "valid_to", "range": { "gt": 20080301 } },
+            ])
+        );
+    }
+
+    #[test]
+    fn open_window_ends_are_stored_as_sentinels_around_every_date() {
+        assert_eq!(stored_window(&Window::default()), (OPEN_FROM, OPEN_TO));
+        let window = Window {
+            valid_from: Some(Date::parse("2010-03-01").unwrap()),
+            valid_to: Some(Date::parse("9999-12-31").unwrap()),
+        };
+        assert_eq!(stored_window(&window), (20100301, 99991231));
     }
 
     #[test]

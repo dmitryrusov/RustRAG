@@ -30,6 +30,7 @@ mod qdrant;
 pub mod records;
 pub mod registry;
 pub mod snapshot;
+mod vector_windows;
 pub mod workspace;
 
 /// Optional external stores for a workspace.

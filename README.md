@@ -395,6 +395,11 @@ rustrag workspace copy --source ./data/ws/demo \
 rustrag workspace adopt --workspace ./data/ws/demo \
   --vector-url http://127.0.0.1:6333 --graph-url http://127.0.0.1:7474
 
+# Once for a Qdrant collection written before 0.66: put the validity windows
+# into the point payloads (reads no vector), so --vector-ann filters dates in Qdrant
+rustrag workspace sync-windows --workspace ./data/ws/demo \
+  --vector-url http://127.0.0.1:6333 --graph-url http://127.0.0.1:7474
+
 # Delete a workspace and every store it owns
 rustrag workspace delete --workspace ./data/ws/demo \
   --vector-url http://127.0.0.1:6333 --graph-url http://127.0.0.1:7474 --yes

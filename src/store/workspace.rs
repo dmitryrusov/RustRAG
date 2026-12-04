@@ -1180,7 +1180,11 @@ impl Workspace {
             graph.save(&self.entities, &self.relations)?;
         }
         if let Some(qdrant) = &self.qdrant {
-            qdrant.save(&self.vectors, self.embedding_dimensions())?;
+            qdrant.save(
+                &self.vectors,
+                self.vector_windows(&self.vectors),
+                self.embedding_dimensions(),
+            )?;
         }
         if let Some(store) = &self.postgres {
             return store.save(Box::new(Snapshot::of(self)?));

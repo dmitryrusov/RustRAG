@@ -254,6 +254,11 @@ pub(crate) enum WorkspaceCmd {
     Adopt(WorkspaceAdoptArgs),
     /// Delete a workspace, its Qdrant collection and its Neo4j graph.
     Delete(WorkspaceDeleteArgs),
+    /// Write the validity windows into the Qdrant payload (no vector is read).
+    ///
+    /// Needed once for a collection written before the payload had a window:
+    /// without it an approximate query for a past date filters only locally.
+    SyncWindows(WorkspaceAdoptArgs),
 }
 
 #[derive(Args, Debug)]

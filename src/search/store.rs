@@ -588,6 +588,39 @@ pub(crate) fn cmd_workspace(args: WorkspaceArgs) -> Result<()> {
             );
             Ok(())
         }
+        WorkspaceCmd::SyncWindows(sync) => {
+            // Opened like an approximate-query workspace, so the vectors are
+            // not downloaded; only the payloads are read and written.
+            let vectors = sync.vector.config()?.map(|config| config.with_ann(true));
+            if vectors.is_none() {
+                return Err(rustrag::Error::Message(
+                    "workspace sync-windows needs --vector-url".into(),
+                ));
+            }
+            let graph = sync.graph.config()?;
+            let stores = rustrag::store::StoreConfigs {
+                vectors: vectors.as_ref(),
+                graph: graph.as_ref(),
+            };
+            let workspace = match &sync.store_url {
+                Some(url) => rustrag::store::Workspace::open_postgres_with_stores(
+                    url,
+                    &sync.workspace,
+                    stores,
+                )?,
+                None => Workspace::open_with_stores(&sync.workspace, stores)?,
+            };
+            let updated = workspace.sync_vector_windows()?;
+            println!(
+                "{}",
+                serde_json::to_string(&serde_json::json!({
+                    "workspace": sync.workspace,
+                    "vector_store": workspace.vector_store_location(),
+                    "updated": updated,
+                }))?
+            );
+            Ok(())
+        }
         WorkspaceCmd::Delete(delete) => {
             if !delete.yes {
                 return Err(rustrag::Error::Message(
