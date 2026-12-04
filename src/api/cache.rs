@@ -11,12 +11,14 @@
 //! like the cached writable workspace. `serve` assumes a single writer.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{OnceCell, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use super::error::ApiError;
 use crate::edition::Date;
 use crate::store::{Snapshot, Workspace};
 
@@ -30,19 +32,35 @@ const MAX_VIEWS: usize = 8;
 /// and their vectors, so the cap is deliberately smaller than the view cache.
 const MAX_SNAPSHOTS: usize = 4;
 
-/// Date-filtered, immutable workspace views keyed by `(workspace, date)`.
-pub(crate) struct VisibleCache {
+/// Immutable workspace views keyed by `(workspace, K)`.
+///
+/// `K` is the date of a date-filtered view; the approximate cache uses
+/// `Option<Date>`, where `None` is a view of every edition.
+pub(crate) struct VisibleCache<K = Date> {
     epoch: AtomicU64,
-    inner: Mutex<Inner>,
+    inner: Mutex<Inner<K>>,
 }
 
-#[derive(Default)]
-struct Inner {
-    views: HashMap<(String, Date), Arc<Workspace>>,
-    order: VecDeque<(String, Date)>,
+/// A view being opened: the epoch it started in and the cell its waiters share.
+type Pending = (u64, Arc<OnceCell<Arc<Workspace>>>);
+
+struct Inner<K> {
+    views: HashMap<(String, K), Arc<Workspace>>,
+    order: VecDeque<(String, K)>,
+    loading: HashMap<(String, K), Pending>,
 }
 
-impl VisibleCache {
+impl<K> Default for Inner<K> {
+    fn default() -> Self {
+        Self {
+            views: HashMap::new(),
+            order: VecDeque::new(),
+            loading: HashMap::new(),
+        }
+    }
+}
+
+impl<K: Clone + Eq + Hash> VisibleCache<K> {
     pub(crate) fn new() -> Self {
         Self {
             epoch: AtomicU64::new(0),
@@ -56,12 +74,67 @@ impl VisibleCache {
     }
 
     /// Return a cached view and mark it most recently used.
-    pub(crate) fn get(&self, name: &str, date: Date) -> Option<Arc<Workspace>> {
+    pub(crate) fn get(&self, name: &str, date: K) -> Option<Arc<Workspace>> {
         let mut inner = self.lock();
         let key = (name.to_string(), date);
         let view = inner.views.get(&key).cloned()?;
         inner.touch(&key);
         Some(view)
+    }
+
+    /// Return the cached view or open it once.
+    ///
+    /// Opening reads a corpus-sized record set, so it runs on the blocking pool
+    /// and concurrent misses on one key share a single `open`. A request that
+    /// starts after a write never joins a load that began before it: pending
+    /// loads are tied to the epoch they started in. A failed open is not
+    /// shared; the next waiter tries again.
+    pub(crate) async fn get_or_open(
+        &self,
+        name: &str,
+        date: K,
+        open: impl FnOnce() -> crate::Result<Workspace> + Send + 'static,
+    ) -> Result<Arc<Workspace>, ApiError> {
+        if let Some(view) = self.get(name, date.clone()) {
+            return Ok(view);
+        }
+        let key = (name.to_string(), date);
+        let epoch = self.epoch();
+        let cell = {
+            let mut inner = self.lock();
+            match inner.loading.get(&key) {
+                Some((started, cell)) if *started == epoch => cell.clone(),
+                _ => {
+                    let cell = Arc::new(OnceCell::new());
+                    inner.loading.insert(key.clone(), (epoch, cell.clone()));
+                    cell
+                }
+            }
+        };
+        let result = cell
+            .get_or_try_init(|| async move {
+                tokio::task::spawn_blocking(open)
+                    .await
+                    .map_err(|error| ApiError::internal(format!("workspace open failed: {error}")))?
+                    .map(Arc::new)
+                    .map_err(ApiError::from)
+            })
+            .await
+            .cloned();
+        if let Ok(view) = &result {
+            // Cache before dropping the pending entry, so a request arriving in
+            // between finds one of the two.
+            self.insert_if_unchanged(key.0.clone(), key.1.clone(), view.clone(), epoch);
+        }
+        let mut inner = self.lock();
+        if inner
+            .loading
+            .get(&key)
+            .is_some_and(|(_, pending)| Arc::ptr_eq(pending, &cell))
+        {
+            inner.loading.remove(&key);
+        }
+        result
     }
 
     /// Insert a view unless a write happened since `epoch` was read.
@@ -71,7 +144,7 @@ impl VisibleCache {
     pub(crate) fn insert_if_unchanged(
         &self,
         name: String,
-        date: Date,
+        date: K,
         view: Arc<Workspace>,
         epoch: u64,
     ) -> bool {
@@ -102,6 +175,7 @@ impl VisibleCache {
         let mut inner = self.lock();
         inner.views.retain(|(workspace, _), _| workspace != name);
         inner.order.retain(|(workspace, _)| workspace != name);
+        inner.loading.retain(|(workspace, _), _| workspace != name);
         // Bump while holding the lock so a concurrent reader either sees the
         // emptied map or the new epoch at insert time, never an old view.
         self.epoch.fetch_add(1, Ordering::SeqCst);
@@ -113,7 +187,7 @@ impl VisibleCache {
         self.lock().views.len()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner<K>> {
         // A panic while holding the lock cannot leave a half-updated map: the
         // operations below are a single insert/remove/retain. Recovering the
         // guard keeps the server alive instead of poisoning every later query.
@@ -123,8 +197,8 @@ impl VisibleCache {
     }
 }
 
-impl Inner {
-    fn touch(&mut self, key: &(String, Date)) {
+impl<K: Eq> Inner<K> {
+    fn touch(&mut self, key: &(String, K)) {
         if let Some(position) = self.order.iter().position(|existing| existing == key) {
             if let Some(key) = self.order.remove(position) {
                 self.order.push_back(key);
@@ -244,16 +318,19 @@ pub(crate) struct WorkspaceHandle {
     name: String,
     inner: Arc<RwLock<Workspace>>,
     visible: Arc<VisibleCache>,
-    ann_visible: Arc<VisibleCache>,
+    ann_visible: Arc<AnnCache>,
     snapshots: Arc<SnapshotCache>,
 }
+
+/// Approximate views; `None` is the view of every edition.
+pub(crate) type AnnCache = VisibleCache<Option<Date>>;
 
 impl WorkspaceHandle {
     pub(crate) fn new(
         name: String,
         workspace: Workspace,
         visible: Arc<VisibleCache>,
-        ann_visible: Arc<VisibleCache>,
+        ann_visible: Arc<AnnCache>,
         snapshots: Arc<SnapshotCache>,
     ) -> Self {
         Self {
@@ -296,7 +373,7 @@ pub(crate) struct WorkspaceWriteGuard<'a> {
     inner: RwLockWriteGuard<'a, Workspace>,
     name: &'a str,
     visible: &'a VisibleCache,
-    ann_visible: &'a VisibleCache,
+    ann_visible: &'a AnnCache,
     snapshots: &'a SnapshotCache,
 }
 
@@ -433,18 +510,20 @@ mod tests {
     #[tokio::test]
     async fn dropping_the_write_guard_drops_cached_views() {
         let root = temp_root("write");
-        let (cache, _view) = cache_with_view("legal", &root);
+        let (cache, view) = cache_with_view("legal", &root);
         let cache = Arc::new(cache);
         let workspace = WorkspaceRegistry::new(&root)
             .unwrap()
             .open("legal")
             .unwrap();
         let snapshots = Arc::new(SnapshotCache::new());
+        let ann = Arc::new(AnnCache::new());
+        ann.insert_if_unchanged("legal".to_string(), None, view, ann.epoch());
         let handle = WorkspaceHandle::new(
             "legal".to_string(),
             workspace,
             cache.clone(),
-            cache.clone(),
+            ann.clone(),
             snapshots.clone(),
         );
         let probe = WorkspaceRegistry::new(&root)
@@ -461,7 +540,81 @@ mod tests {
         assert!(cache.get("legal", date("2021-01-01")).is_some());
         drop(guard);
         assert!(cache.get("legal", date("2021-01-01")).is_none());
+        assert!(ann.get("legal", None).is_none());
         assert_eq!(snapshots.len(), 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_misses_share_one_open() {
+        let root = temp_root("single-flight");
+        WorkspaceRegistry::new(&root)
+            .unwrap()
+            .create("legal")
+            .unwrap();
+        let cache = Arc::new(AnnCache::new());
+        let opens = Arc::new(AtomicU64::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let cache = cache.clone();
+            let opens = opens.clone();
+            let root = root.clone();
+            tasks.push(tokio::spawn(async move {
+                cache
+                    .get_or_open("legal", None, move || {
+                        opens.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                        WorkspaceRegistry::new(&root).unwrap().open("legal")
+                    })
+                    .await
+                    .ok()
+                    .unwrap()
+            }));
+        }
+        let mut views = Vec::new();
+        for task in tasks {
+            views.push(task.await.unwrap());
+        }
+        assert_eq!(opens.load(Ordering::SeqCst), 1);
+        assert!(views.iter().all(|view| Arc::ptr_eq(view, &views[0])));
+        assert!(cache.lock().loading.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_failed_open_is_retried_and_a_write_starts_a_new_load() {
+        let root = temp_root("retry");
+        WorkspaceRegistry::new(&root)
+            .unwrap()
+            .create("legal")
+            .unwrap();
+        let cache = AnnCache::new();
+        let failed = cache
+            .get_or_open("legal", None, || Err(crate::Error::Message("down".into())))
+            .await;
+        assert!(failed.is_err());
+        assert!(cache.get("legal", None).is_none());
+
+        let open = |root: PathBuf| move || WorkspaceRegistry::new(&root).unwrap().open("legal");
+        let first = cache
+            .get_or_open("legal", None, open(root.clone()))
+            .await
+            .ok()
+            .unwrap();
+        let again = cache
+            .get_or_open("legal", None, || panic!("cached view must be reused"))
+            .await
+            .ok()
+            .unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+
+        cache.invalidate("legal");
+        let fresh = cache
+            .get_or_open("legal", None, open(root.clone()))
+            .await
+            .ok()
+            .unwrap();
+        assert!(!Arc::ptr_eq(&first, &fresh));
         let _ = fs::remove_dir_all(&root);
     }
 

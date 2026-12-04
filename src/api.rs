@@ -51,7 +51,7 @@ mod settings;
 mod users;
 mod webui;
 
-use cache::{SnapshotCache, VisibleCache, WorkspaceHandle};
+use cache::{AnnCache, SnapshotCache, VisibleCache, WorkspaceHandle};
 pub(crate) use error::ApiError;
 pub(crate) use jobs::PipelineSnapshot;
 
@@ -88,11 +88,13 @@ pub struct AppState {
     pub(crate) gleaning: bool,
     /// Date-filtered read-only views reused across queries.
     pub(crate) visible: Arc<VisibleCache>,
-    /// Approximate (ANN) views reused across queries on one date.
+    /// Approximate (ANN) views of a PostgreSQL registry, by date; `None` is
+    /// the `all_dates` view. A file registry serves ANN queries from its
+    /// workspace handle instead.
     ///
     /// They hold records only: vectors stay in Qdrant and graph rows are
-    /// fetched by key per query, so caching them does not grow with the corpus.
-    pub(crate) ann_visible: Arc<VisibleCache>,
+    /// fetched by key per query.
+    pub(crate) ann_visible: Arc<AnnCache>,
     /// Retrieval snapshots reused across queries on one date.
     pub(crate) snapshots: Arc<SnapshotCache>,
     /// Server settings edited from the admin page.
@@ -114,6 +116,26 @@ pub struct AppState {
     /// Workspaces whose interrupted statuses were already repaired.
     recovered: Arc<tokio::sync::Mutex<HashSet<String>>>,
     handles: Arc<RwLock<HashMap<String, Arc<WorkspaceHandle>>>>,
+    /// Handles being opened; concurrent first requests share one open.
+    opening: Arc<std::sync::Mutex<HashMap<String, OpeningHandle>>>,
+}
+
+type OpeningHandle = Arc<tokio::sync::OnceCell<Arc<WorkspaceHandle>>>;
+
+/// The workspace an approximate query reads; see [`AppState::ann_workspace`].
+pub(crate) enum AnnWorkspace {
+    Handle(Arc<WorkspaceHandle>),
+    View(Arc<Workspace>),
+}
+
+impl AnnWorkspace {
+    /// Run `read` on the workspace; a handle is read-locked only for `read`.
+    pub(crate) async fn read<T>(&self, read: impl FnOnce(&Workspace) -> T) -> T {
+        match self {
+            Self::Handle(handle) => read(&*handle.read().await),
+            Self::View(view) => read(view),
+        }
+    }
 }
 
 impl AppState {
@@ -128,7 +150,7 @@ impl AppState {
             llm_concurrency: crate::pipeline::DEFAULT_LLM_CONCURRENCY,
             gleaning: false,
             visible: Arc::new(VisibleCache::new()),
-            ann_visible: Arc::new(VisibleCache::new()),
+            ann_visible: Arc::new(AnnCache::new()),
             snapshots: Arc::new(SnapshotCache::new()),
             settings: Arc::new(std::sync::RwLock::new(settings::SettingsStore::load(
                 std::path::PathBuf::from("settings.json"),
@@ -144,6 +166,7 @@ impl AppState {
             auth: None,
             recovered: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
             handles: Arc::new(RwLock::new(HashMap::new())),
+            opening: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -254,22 +277,56 @@ impl AppState {
         if let Some(handle) = self.handles.read().await.get(name).cloned() {
             return Ok(handle);
         }
-        let workspace = self
-            .registry
-            .open_ann(name)
-            .map_err(|_| ApiError::not_found(format!("workspace not found: {name}")))?;
-        let handle = Arc::new(WorkspaceHandle::new(
-            name.to_string(),
-            workspace,
-            self.visible.clone(),
-            self.ann_visible.clone(),
-            self.snapshots.clone(),
-        ));
-        self.handles
-            .write()
+        // Opening reads the whole workspace: run it once on the blocking pool
+        // and let concurrent first requests wait for the same handle. Two
+        // separate opens would leave one request writing to a dropped handle.
+        let cell = self
+            .opening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(name.to_string())
+            .or_default()
+            .clone();
+        let result = cell
+            .get_or_try_init(|| async {
+                if let Some(handle) = self.handles.read().await.get(name).cloned() {
+                    return Ok(handle);
+                }
+                let registry = self.registry.clone();
+                let owned = name.to_string();
+                let workspace = tokio::task::spawn_blocking(move || registry.open_ann(&owned))
+                    .await
+                    .map_err(|error| ApiError::internal(format!("workspace open failed: {error}")))?
+                    .map_err(|_| ApiError::not_found(format!("workspace not found: {name}")))?;
+                let handle = Arc::new(WorkspaceHandle::new(
+                    name.to_string(),
+                    workspace,
+                    self.visible.clone(),
+                    self.ann_visible.clone(),
+                    self.snapshots.clone(),
+                ));
+                // `create_workspace` may have installed a handle meanwhile; keep it.
+                Ok(self
+                    .handles
+                    .write()
+                    .await
+                    .entry(name.to_string())
+                    .or_insert(handle)
+                    .clone())
+            })
             .await
-            .insert(name.to_string(), handle.clone());
-        Ok(handle)
+            .cloned();
+        let mut opening = self
+            .opening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if opening
+            .get(name)
+            .is_some_and(|pending| Arc::ptr_eq(pending, &cell))
+        {
+            opening.remove(name);
+        }
+        result
     }
 
     /// Cached read-only view of a PostgreSQL workspace on `as_of`.
@@ -277,45 +334,48 @@ impl AppState {
     /// A file registry never calls this: its normal workspace is already cached
     /// and the date filter has no index to use. Invalidation happens in
     /// [`WorkspaceHandle::write`], so every in-process write drops all dates of
-    /// that workspace.
-    pub(crate) fn visible_view(&self, name: &str, as_of: Date) -> Result<Arc<Workspace>, ApiError> {
+    /// that workspace; a view read while a save was committing is returned but
+    /// not cached.
+    pub(crate) async fn visible_view(
+        &self,
+        name: &str,
+        as_of: Date,
+    ) -> Result<Arc<Workspace>, ApiError> {
         validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
-        let epoch = self.visible.epoch();
-        if let Some(view) = self.visible.get(name, as_of) {
-            return Ok(view);
-        }
-        let view = Arc::new(
-            self.registry
-                .open_visible(name, as_of)
-                .map_err(ApiError::from)?,
-        );
-        // Skip the cache when a save committed while the view was loading: its
-        // snapshot may predate that save.
+        let registry = self.registry.clone();
+        let owned = name.to_string();
         self.visible
-            .insert_if_unchanged(name.to_string(), as_of, view.clone(), epoch);
-        Ok(view)
+            .get_or_open(name, as_of, move || registry.open_visible(&owned, as_of))
+            .await
     }
 
-    /// Cached approximate view of a workspace on `as_of`.
+    /// Workspace an approximate (`--vector-ann`) query reads.
     ///
-    /// The view holds records only: vectors stay in Qdrant, and the query
-    /// fetches graph rows by key. Caching it removes the corpus-sized read that
-    /// opening a workspace per query would repeat. Writes invalidate it through
-    /// the same write guard as the exact views.
-    pub(crate) fn ann_view(&self, name: &str, as_of: Date) -> Result<Arc<Workspace>, ApiError> {
-        validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
-        let epoch = self.ann_visible.epoch();
-        if let Some(view) = self.ann_visible.get(name, as_of) {
-            return Ok(view);
+    /// A file registry has no index to push the date filter into, so every
+    /// date and `all_dates` read the cached workspace handle (opened with the
+    /// ANN configuration) instead of a per-query copy of the corpus. A
+    /// PostgreSQL registry reads a cached view filtered in the store; `None`
+    /// is the view of every edition. Writes invalidate the views through the
+    /// same write guard as the exact views.
+    pub(crate) async fn ann_workspace(
+        &self,
+        name: &str,
+        as_of: Option<Date>,
+    ) -> Result<AnnWorkspace, ApiError> {
+        if !self.registry.is_postgres() {
+            return Ok(AnnWorkspace::Handle(self.handle(name).await?));
         }
-        let view = Arc::new(
-            self.registry
-                .open_ann_visible(name, as_of)
-                .map_err(ApiError::from)?,
-        );
-        self.ann_visible
-            .insert_if_unchanged(name.to_string(), as_of, view.clone(), epoch);
-        Ok(view)
+        validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
+        let registry = self.registry.clone();
+        let owned = name.to_string();
+        let view = self
+            .ann_visible
+            .get_or_open(name, as_of, move || match as_of {
+                Some(date) => registry.open_ann_visible(&owned, date),
+                None => registry.open_ann(&owned),
+            })
+            .await?;
+        Ok(AnnWorkspace::View(view))
     }
 
     /// Cached retrieval snapshot for `(workspace, date, threshold)`.
@@ -1021,6 +1081,7 @@ async fn close_workspace(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     state.handles.write().await.remove(&name);
     state.visible.invalidate(&name);
+    state.ann_visible.invalidate(&name);
     Ok(Json(serde_json::json!({ "closed": name })))
 }
 
@@ -1214,27 +1275,28 @@ async fn query(
     // the workspace is written. The cached full workspace stays the source for
     // `all_dates` and for file-backed registries.
     //
-    // The approximate path opens its own workspace per query: the candidate set
-    // depends on the query vector, so it cannot be served from a shared handle
-    // or from the retrieval snapshot cache.
+    // The approximate path shares the workspace records too; only its
+    // candidate snapshot is per query (it depends on the query vector).
     if state.registry.ann_limit().is_some() {
-        let workspace = match as_of {
-            Some(date) => state.ann_view(&name, date)?,
-            None => Arc::new(state.registry.open_ann(&name)?),
-        };
-        return Ok(Json(query_view(
-            &state,
-            &name,
-            &workspace,
-            &request,
-            as_of,
-            provider_vector.as_deref(),
-            provider_binding.as_deref(),
-        )?));
+        let workspace = state.ann_workspace(&name, as_of).await?;
+        return workspace
+            .read(|workspace| {
+                query_view(
+                    &state,
+                    &name,
+                    workspace,
+                    &request,
+                    as_of,
+                    provider_vector.as_deref(),
+                    provider_binding.as_deref(),
+                )
+            })
+            .await
+            .map(Json);
     }
 
     if let (true, Some(date)) = (state.registry.is_postgres(), as_of) {
-        let workspace = state.visible_view(&name, date)?;
+        let workspace = state.visible_view(&name, date).await?;
         return Ok(Json(query_view(
             &state,
             &name,

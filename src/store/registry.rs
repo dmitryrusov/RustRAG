@@ -7,6 +7,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -36,6 +38,8 @@ pub struct WorkspaceRegistry {
     graph: Option<GraphStoreConfig>,
     /// ANN candidate limit for query-only opens; `None` keeps the exact path.
     ann: Option<usize>,
+    /// Workspaces opened so far, shared by clones.
+    opens: Arc<AtomicU64>,
 }
 
 impl WorkspaceRegistry {
@@ -53,6 +57,7 @@ impl WorkspaceRegistry {
             vectors: None,
             graph: None,
             ann: None,
+            opens: Arc::default(),
         })
     }
 
@@ -68,6 +73,7 @@ impl WorkspaceRegistry {
             vectors: None,
             graph: None,
             ann: None,
+            opens: Arc::default(),
         }
     }
 
@@ -99,6 +105,19 @@ impl WorkspaceRegistry {
     pub fn with_graph(mut self, config: GraphStoreConfig) -> Self {
         self.graph = Some(config);
         self
+    }
+
+    /// Existing workspaces opened through this registry and its clones
+    /// (`open`, `open_visible`, `open_ann`, `open_ann_visible`).
+    ///
+    /// Every open reads a corpus-sized record set, so this is the cost the
+    /// server's caches are checked against.
+    pub fn opened(&self) -> u64 {
+        self.opens.load(Ordering::Relaxed)
+    }
+
+    fn count_open(&self) {
+        self.opens.fetch_add(1, Ordering::Relaxed);
     }
 
     fn stores(&self) -> StoreConfigs<'_> {
@@ -187,6 +206,7 @@ impl WorkspaceRegistry {
     ///
     /// Invalid name, missing workspace, I/O, format or database failures.
     pub fn open(&self, name: &str) -> Result<Workspace> {
+        self.count_open();
         if let Some(url) = &self.store_url {
             return Workspace::open_postgres_with_stores(url, name, self.stores());
         }
@@ -205,6 +225,7 @@ impl WorkspaceRegistry {
     /// Invalid name, missing workspace, I/O, format, external-store or database
     /// failures.
     pub fn open_visible(&self, name: &str, as_of: Date) -> Result<Workspace> {
+        self.count_open();
         if let Some(url) = &self.store_url {
             return Workspace::open_postgres_visible_with_stores(url, name, as_of, self.stores());
         }
@@ -225,6 +246,7 @@ impl WorkspaceRegistry {
         let Some(limit) = self.ann else {
             return self.open(name);
         };
+        self.count_open();
         let vectors = self
             .vectors
             .clone()
@@ -252,6 +274,7 @@ impl WorkspaceRegistry {
         let Some(limit) = self.ann else {
             return self.open_visible(name, as_of);
         };
+        self.count_open();
         let vectors = self
             .vectors
             .clone()

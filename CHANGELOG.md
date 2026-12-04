@@ -24,6 +24,20 @@ All notable changes to RustRAG are documented here.
   stored record has (vectors use the sorted pair). This also applies to the
   exact snapshot.
 
+### Server
+
+- `--vector-ann` queries no longer open the workspace per request. A file
+  registry serves `/workspaces/{name}/query` (every date and `all_dates`),
+  the compatible `/query` and `/api/chat` from the cached workspace handle; a
+  PostgreSQL registry caches one ANN view per date and one for `all_dates`.
+  Before, each compatible query and each `all_dates` query re-read
+  `chunks.jsonl`, rebuilt BM25 and started new Qdrant/PostgreSQL workers.
+- Workspace handles and cached views are opened on the blocking pool, and
+  concurrent first requests share one open. Two simultaneous first requests
+  used to open the workspace twice and keep only one of the handles.
+- `POST /workspaces/{name}/close` also drops the cached ANN views.
+- `WorkspaceRegistry::opened` counts workspace opens.
+
 ## 0.65.0
 
 WebUI fixes and an admin page.

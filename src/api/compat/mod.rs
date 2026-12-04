@@ -174,7 +174,7 @@ pub(super) async fn with_workspace<T>(
 ) -> Result<T, ApiError> {
     let name = default_name(state)?;
     if state.registry.is_postgres() {
-        let view = state.visible_view(&name, as_of)?;
+        let view = state.visible_view(&name, as_of).await?;
         return read(&view);
     }
     let handle = state.handle(&name).await?;

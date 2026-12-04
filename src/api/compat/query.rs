@@ -639,26 +639,26 @@ pub(super) async fn prepare(
         Some((vector, binding)) => (Some(vector), Some(binding)),
         None => (None, None),
     };
-    // The approximate path needs a fresh workspace per query because the
-    // candidate set depends on the query vector; the cached compatible view
-    // always holds the exact vectors.
+    // The approximate path reads the cached ANN workspace; only its candidate
+    // snapshot is built per query, because it depends on the query vector.
     let mut plan = if state.registry.ann_limit().is_some() {
-        let workspace = if state.registry.is_postgres() {
-            state.registry.open_ann_visible(&name, as_of)?
-        } else {
-            state.registry.open_ann(&name)?
-        };
-        prepare_retrieval(
-            state,
-            &name,
-            &workspace,
-            request,
-            text,
-            mode,
-            as_of,
-            provider_vector.as_deref(),
-            provider_binding.as_deref(),
-        )?
+        state
+            .ann_workspace(&name, Some(as_of))
+            .await?
+            .read(|workspace| {
+                prepare_retrieval(
+                    state,
+                    &name,
+                    workspace,
+                    request,
+                    text,
+                    mode,
+                    as_of,
+                    provider_vector.as_deref(),
+                    provider_binding.as_deref(),
+                )
+            })
+            .await?
     } else {
         with_workspace(state, as_of, |workspace| {
             prepare_retrieval(

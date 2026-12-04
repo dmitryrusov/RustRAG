@@ -139,6 +139,78 @@ async fn wait_track(app: &Router, track_id: &str) {
 }
 
 #[tokio::test]
+async fn ann_queries_reuse_one_open_workspace() {
+    let root = temp_workspace("ann-open");
+    let registry = WorkspaceRegistry::new(&root).unwrap().with_vector_ann(8);
+    registry.create("demo").unwrap();
+    let probe = registry.clone();
+    let analyzer = Analyzer::new(Lemmatizer::new(None));
+    let app = router(AppState::new(registry, analyzer).with_default_workspace("demo"));
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/workspaces/demo/index",
+        Some(json!({
+            "source": "docs/a.txt",
+            "text": "Статья 395. Должник подлежит ответственности.",
+            "metadata": {"work": "gk_rf_395", "code": "gk_rf", "edition": "2020-01-01"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let opened = probe.opened();
+
+    // Three dates, all dates and the compatible endpoint: the file workspace
+    // is read from the cached handle, never reopened per query.
+    for request in [
+        json!({"query": "должник подлежит", "as_of": "2021-01-01"}),
+        json!({"query": "должник подлежит", "as_of": "2022-01-01"}),
+        json!({"query": "должник подлежит", "as_of": "2023-01-01"}),
+        json!({"query": "должник подлежит", "all_dates": true}),
+    ] {
+        let (status, body) = call(&app, "POST", "/workspaces/demo/query", Some(request)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["bm25"].as_array().unwrap().len(), 1, "{body}");
+    }
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/query",
+        Some(json!({"query": "должник", "mode": "mix"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(probe.opened(), opened);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_first_requests_open_the_workspace_once() {
+    let root = temp_workspace("open-once");
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let probe = registry.clone();
+    let analyzer = Analyzer::new(Lemmatizer::new(None));
+    let app = router(AppState::new(registry, analyzer));
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let app = app.clone();
+        tasks.push(tokio::spawn(async move {
+            let request = json!({"query": "должник", "as_of": "2021-01-01"});
+            call(&app, "POST", "/workspaces/demo/query", Some(request))
+                .await
+                .0
+        }));
+    }
+    for task in tasks {
+        assert_eq!(task.await.unwrap(), StatusCode::OK);
+    }
+    assert_eq!(probe.opened(), 1);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn health_and_workspace_info() {
     let (app, root) = app("health");
     let (status, body) = call(&app, "GET", "/health", None).await;
