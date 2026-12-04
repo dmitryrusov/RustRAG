@@ -54,8 +54,15 @@ async fn search(
     let source = state.candidates.as_ref().unwrap_or(&state.points);
     // Ranked by cosine like Qdrant (stable, so equal scores keep list order);
     // the response carries the score and, as requested, no vector.
+    // Like Qdrant, honour a `kind` condition of the filter.
+    let wanted_kind = body["filter"]["must"].as_array().and_then(|must| {
+        must.iter()
+            .find(|condition| condition["key"] == "kind")
+            .and_then(|condition| condition["match"]["value"].as_str())
+    });
     let mut hits: Vec<(f64, Value)> = source
         .iter()
+        .filter(|point| wanted_kind.is_none_or(|kind| point["payload"]["kind"] == kind))
         .map(|point| {
             let score = cosine(&query, &floats(&point["vector"]));
             let mut hit = point.clone();
@@ -365,29 +372,43 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
         recorded.recorded.scrolls, 1,
         "only the surviving vectors are read, by id"
     );
-    assert_eq!(recorded.recorded.searches.len(), 1);
-    assert_eq!(recorded.recorded.collections[0], collection);
-    let body = &recorded.recorded.searches[0];
-    // The search asks for a multiple of the limit so the local date filter
-    // still leaves roughly `limit` candidates.
-    assert_eq!(body["limit"], json!(8));
-    assert_eq!(body["vector"], json!([1.0, 0.0]));
-    assert_eq!(body["with_payload"], json!(true));
     assert_eq!(
-        body["with_vector"],
-        json!(false),
-        "candidates must not transfer vectors"
+        recorded.recorded.searches.len(),
+        3,
+        "one search per kind, so chunks cannot crowd out entities and relations"
     );
-    let must = body["filter"]["must"].as_array().unwrap();
-    assert_eq!(
-        must.len(),
-        1,
-        "the corpus-sized visible-id filter must be gone"
-    );
-    assert_eq!(
-        must[0],
-        json!({ "key": "rustrag", "match": { "value": true } })
-    );
+    assert!(recorded
+        .recorded
+        .collections
+        .iter()
+        .all(|name| name == collection));
+    let mut kinds = Vec::new();
+    for body in &recorded.recorded.searches {
+        // The search asks for a multiple of the limit so the local date filter
+        // still leaves roughly `limit` candidates.
+        assert_eq!(body["limit"], json!(8));
+        assert_eq!(body["vector"], json!([1.0, 0.0]));
+        assert_eq!(body["with_payload"], json!(true));
+        assert_eq!(
+            body["with_vector"],
+            json!(false),
+            "candidates must not transfer vectors"
+        );
+        let must = body["filter"]["must"].as_array().unwrap();
+        assert_eq!(
+            must.len(),
+            2,
+            "the workspace marker and the kind; the corpus-sized visible-id filter must be gone"
+        );
+        assert_eq!(
+            must[0],
+            json!({ "key": "rustrag", "match": { "value": true } })
+        );
+        assert_eq!(must[1]["key"], "kind");
+        kinds.push(must[1]["match"]["value"].as_str().unwrap().to_string());
+    }
+    kinds.sort();
+    assert_eq!(kinds, ["chunk", "entity", "relation"]);
     drop(recorded);
 
     drop(workspace);

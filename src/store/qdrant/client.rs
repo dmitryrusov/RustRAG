@@ -98,8 +98,12 @@ struct Client {
 
 impl Client {
     fn new(url: &str, api_key: Option<&str>, collection: &str) -> Result<Self> {
+        // The client thread drives its runtime only inside `block_on`, and
+        // Qdrant closes idle connections after about 5 seconds: a pooled
+        // connection would be dead and unnoticed at the next command.
         let http = reqwest::Client::builder()
             .timeout(TIMEOUT)
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|error| Error::Message(format!("cannot build the Qdrant client: {error}")))?;
         Ok(Self {
@@ -194,47 +198,52 @@ impl Client {
         if vectors.is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        let filter = workspace_filter();
         let mut out: Vec<Candidate> = Vec::new();
         let mut seen: HashMap<(&'static str, String), usize> = HashMap::new();
         for vector in vectors {
-            let body = json!({
-                "vector": vector,
-                "limit": limit,
-                "with_payload": true,
-                "with_vector": false,
-                "filter": filter,
-            });
-            let response = match self
-                .post_optional(&self.collection_path("/points/search"), body)
-                .await?
-            {
-                Some(response) => response,
-                None => continue,
-            };
-            let result = response
-                .get("result")
-                .ok_or_else(|| Error::Message("qdrant: search response has no result".into()))?;
-            let Some(page) = result.as_array() else {
-                continue;
-            };
-            for point in page {
-                let state = decode_state(point)?;
-                let score = point.get("score").and_then(Value::as_f64).unwrap_or(0.0);
-                // A point found by several query vectors keeps its best score.
-                match seen.entry((kind_str(state.kind), state.id.clone())) {
-                    Entry::Occupied(entry) => {
-                        let best = &mut out[*entry.get()].score;
-                        *best = best.max(score);
-                    }
-                    Entry::Vacant(entry) => {
-                        entry.insert(out.len());
-                        out.push(Candidate {
-                            kind: state.kind,
-                            id: state.id,
-                            ord: state.ord,
-                            score,
-                        });
+            // One search per kind: in a single search the chunks crowd out the
+            // entities and relations (1018 of the 1024 nearest points of a real
+            // query were chunks), so a kind would reach the query with a
+            // handful of candidates.
+            for kind in [VectorKind::Chunk, VectorKind::Entity, VectorKind::Relation] {
+                let body = json!({
+                    "vector": vector,
+                    "limit": limit,
+                    "with_payload": true,
+                    "with_vector": false,
+                    "filter": kind_filter(kind),
+                });
+                let response = match self
+                    .post_optional(&self.collection_path("/points/search"), body)
+                    .await?
+                {
+                    Some(response) => response,
+                    None => continue,
+                };
+                let result = response.get("result").ok_or_else(|| {
+                    Error::Message("qdrant: search response has no result".into())
+                })?;
+                let Some(page) = result.as_array() else {
+                    continue;
+                };
+                for point in page {
+                    let state = decode_state(point)?;
+                    let score = point.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+                    // A point found by several query vectors keeps its best score.
+                    match seen.entry((kind_str(state.kind), state.id.clone())) {
+                        Entry::Occupied(entry) => {
+                            let best = &mut out[*entry.get()].score;
+                            *best = best.max(score);
+                        }
+                        Entry::Vacant(entry) => {
+                            entry.insert(out.len());
+                            out.push(Candidate {
+                                kind: state.kind,
+                                id: state.id,
+                                ord: state.ord,
+                                score,
+                            });
+                        }
                     }
                 }
             }
@@ -744,6 +753,14 @@ fn workspace_filter() -> Value {
     json!({ "must": [{ "key": "rustrag", "match": { "value": true } }] })
 }
 
+/// Filter selecting this workspace's points of one kind.
+fn kind_filter(kind: VectorKind) -> Value {
+    json!({ "must": [
+        { "key": "rustrag", "match": { "value": true } },
+        { "key": "kind", "match": { "value": kind_str(kind) } },
+    ] })
+}
+
 /// Stored payload of one point, without its vector.
 pub(super) struct PointState {
     uuid: String,
@@ -887,6 +904,66 @@ pub(super) fn redact_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_request(stream: &mut std::net::TcpStream) {
+        use std::io::Read;
+        let mut data = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            if read == 0 {
+                return;
+            }
+            data.extend_from_slice(&buffer[..read]);
+            let Some(end) = data.windows(4).position(|window| window == b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&data[..end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if data.len() >= end + 4 + length {
+                return;
+            }
+        }
+    }
+
+    /// Qdrant closes idle connections after a few seconds. The client thread
+    /// drives its runtime only inside `block_on`, so a pooled connection that
+    /// the server closed in between is not noticed and the next request failed
+    /// with "error sending request".
+    #[test]
+    fn a_connection_closed_while_idle_is_not_reused() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                read_request(&mut stream);
+                let body = r#"{"result":[],"status":"ok"}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = Client::new(&url, None, "c").unwrap();
+        for _ in 0..3 {
+            runtime
+                .block_on(client.post("/ping", json!({ "a": 1 })))
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
 
     #[test]
     fn point_ids_are_stable_uuids() {

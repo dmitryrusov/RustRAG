@@ -43,6 +43,18 @@ All notable changes to RustRAG are documented here.
 
 ### Retrieval (`--vector-ann`)
 
+- The candidate search runs once per point kind (chunk, entity, relation) instead
+  of once over the whole collection. In one search the chunks crowded out the
+  other kinds: for a real query 1018 of the 1024 nearest points were chunks,
+  so the query got 3 entities where the exact path returned 40. On the gost
+  workspace the overlap with the exact path is now 38-40 of 40 entities.
+  Queries with a past `as_of` still lose candidates: the validity window is not
+  in the Qdrant payload and is applied after the search.
+- The Qdrant and Neo4j clients no longer keep idle connections. The client
+  thread drives its runtime only inside a command, and Qdrant closes idle
+  connections after about 5 seconds, so the first query after a pause failed
+  with "error sending request".
+
 - A hub entity no longer pulls its whole neighbourhood into a query.
   `load_incident` returns each candidate's heaviest edges (`weight desc`),
   with a share of 10 000 edges divided over the candidates (at least 16 each),

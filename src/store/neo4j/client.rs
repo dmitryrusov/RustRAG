@@ -138,8 +138,11 @@ struct Client {
 
 impl Client {
     fn new(config: &GraphStoreConfig, workspace: &str) -> Result<Self> {
+        // Same thread model as the Qdrant client: idle connections are not
+        // polled between commands, so they must not be pooled.
         let http = reqwest::Client::builder()
             .timeout(timeout())
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|error| Error::Message(format!("cannot build the Neo4j client: {error}")))?;
         Ok(Self {
