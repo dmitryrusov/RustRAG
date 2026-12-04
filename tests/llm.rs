@@ -1794,3 +1794,78 @@ fn bedrock_kind_aliases_and_as_str() {
     }
     assert_eq!(ChatKind::Bedrock.as_str(), "bedrock");
 }
+
+#[tokio::test]
+async fn a_stream_longer_than_the_timeout_is_not_cut_while_text_keeps_coming() {
+    let mut mock = Mock::new();
+    mock.answer = Arc::new("раз два три четыре пять шесть семь".to_string());
+    mock.stream_delay_ms = 450;
+    let (base_url, server) = spawn_mock(mock).await;
+    let client = ChatClient::new(LlmConfig::new(base_url, "m").with_timeout(1)).unwrap();
+
+    let started = std::time::Instant::now();
+    let streamed = client.stream_complete("sys", "q", |_| {}).await.unwrap();
+    assert!(started.elapsed() > Duration::from_secs(2));
+    assert_eq!(streamed.text, "раз два три четыре пять шесть семь");
+    assert!(streamed.error.is_none());
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_silent_stream_ends_after_the_timeout_and_keeps_the_text() {
+    async fn stalls() -> Response {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(1);
+        tokio::spawn(async move {
+            let payload = json!({"choices": [{"delta": {"content": "начало"}}]});
+            let _ = tx
+                .send(Ok(Bytes::from(format!("data: {payload}\n\n"))))
+                .await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        Response::builder()
+            .header("content-type", "text/event-stream")
+            .body(Body::from_stream(ReceiverStream::new(rx)))
+            .unwrap()
+    }
+    let (base_url, server) =
+        spawn_router(Router::new().route("/v1/chat/completions", post(stalls))).await;
+    let client =
+        ChatClient::new(LlmConfig::new(format!("{base_url}/v1"), "m").with_timeout(1)).unwrap();
+
+    let started = std::time::Instant::now();
+    let streamed = client.stream_complete("sys", "q", |_| {}).await.unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(streamed.text, "начало");
+    assert!(streamed.error.is_some());
+    server.abort();
+}
+
+#[tokio::test]
+async fn retry_after_delays_the_next_attempt() {
+    #[derive(Clone)]
+    struct Times(Arc<Mutex<Vec<std::time::Instant>>>);
+    async fn limited(State(times): State<Times>) -> Response {
+        let mut times = times.0.lock().unwrap();
+        times.push(std::time::Instant::now());
+        if times.len() == 1 {
+            return Response::builder()
+                .status(StatusCode::TOO_MANY_REQUESTS)
+                .header("retry-after", "1")
+                .body(Body::from("slow down"))
+                .unwrap();
+        }
+        Json(json!({"choices": [{"message": {"content": "ok"}}]})).into_response()
+    }
+    let times = Times(Arc::new(Mutex::new(Vec::new())));
+    let app = Router::new()
+        .route("/v1/chat/completions", post(limited))
+        .with_state(times.clone());
+    let (base_url, server) = spawn_router(app).await;
+    let client = ChatClient::new(LlmConfig::new(format!("{base_url}/v1"), "m")).unwrap();
+
+    assert_eq!(client.complete("sys", "q").await.unwrap(), "ok");
+    let times = times.0.lock().unwrap();
+    assert_eq!(times.len(), 2);
+    assert!(times[1] - times[0] >= Duration::from_millis(990));
+    server.abort();
+}

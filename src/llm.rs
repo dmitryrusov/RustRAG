@@ -669,6 +669,45 @@ pub struct StreamedAnswer {
     pub error: Option<String>,
 }
 
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// Seconds the provider asked to wait (`Retry-After`), if given as a number.
+fn retry_after_header(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let seconds: u64 = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds))
+}
+
+/// Pause before attempt `attempt` (1-based): exponential backoff with jitter,
+/// or the provider's `Retry-After` (capped) when that is longer.
+fn retry_delay(attempt: u32, retry_after: Option<Duration>) -> Duration {
+    retry_delay_with(attempt, retry_after, random_percent())
+}
+
+fn retry_delay_with(attempt: u32, retry_after: Option<Duration>, jitter_percent: u64) -> Duration {
+    let base = 200u64 << attempt.saturating_sub(1).min(5);
+    let backoff = Duration::from_millis(base * jitter_percent / 100);
+    match retry_after {
+        Some(asked) => asked.min(MAX_RETRY_AFTER).max(backoff),
+        None => backoff,
+    }
+}
+
+/// A factor in 50..150 so parallel clients do not retry in step.
+fn random_percent() -> u64 {
+    let mut byte = [0u8; 1];
+    if getrandom::getrandom(&mut byte).is_err() {
+        return 100;
+    }
+    50 + u64::from(byte[0]) * 100 / 255
+}
+
 impl ChatClient {
     /// Build a client, validating the endpoint.
     ///
@@ -688,11 +727,20 @@ impl ChatClient {
                 "LLM base URL and model must not be empty".into(),
             ));
         }
+        // A stream is bounded by the silence between two chunks, not by its
+        // total length: a long answer that keeps producing text must not be cut
+        // off. Requests that return one body also get a total limit.
+        let timeout = Duration::from_secs(config.timeout_secs.max(1));
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(config.timeout_secs.max(1)))
+            .connect_timeout(CONNECT_TIMEOUT.min(timeout))
+            .read_timeout(timeout)
             .build()
             .map_err(|error| Error::Message(format!("cannot build HTTP client: {error}")))?;
         Ok(Self { config, http })
+    }
+
+    fn total_timeout(&self) -> Duration {
+        Duration::from_secs(self.config.timeout_secs.max(1))
     }
 
     /// Configuration in use.
@@ -749,16 +797,19 @@ impl ChatClient {
                 None
             };
         let mut last_error = String::new();
+        let mut retry_after = None;
         for attempt in 0..3u32 {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
+                tokio::time::sleep(retry_delay(attempt, retry_after.take())).await;
             }
+            let timeout = self.total_timeout();
             let response = match &bedrock_body {
                 Some(bytes) => {
                     let request = self
                         .http
                         .post(&endpoint)
                         .header(reqwest::header::CONTENT_TYPE, "application/json")
+                        .timeout(timeout)
                         .body(bytes.clone())
                         .build()
                         .map_err(|error| {
@@ -767,7 +818,9 @@ impl ChatClient {
                     self.http.execute(self.config.sign_bedrock(request)?).await
                 }
                 None => {
-                    let request = self.config.authorize(self.http.post(&endpoint).json(&body));
+                    let request = self
+                        .config
+                        .authorize(self.http.post(&endpoint).timeout(timeout).json(&body));
                     request.send().await
                 }
             };
@@ -780,6 +833,7 @@ impl ChatClient {
             };
             let status = response.status();
             if !status.is_success() {
+                retry_after = retry_after_header(response.headers());
                 let text = response.text().await.unwrap_or_default();
                 let text = error_detail(self.config.kind, &text);
                 last_error = format!("LLM returned HTTP {status}: {text}");
@@ -858,9 +912,10 @@ impl ChatClient {
         let mut full = String::new();
         let mut emitted = false;
         let mut last_error = String::new();
+        let mut retry_after = None;
         for attempt in 0..3u32 {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
+                tokio::time::sleep(retry_delay(attempt, retry_after.take())).await;
             }
             let mut request = self.http.post(self.config.endpoint(true)).json(&body);
             request = self.config.authorize(request);
@@ -879,6 +934,7 @@ impl ChatClient {
             };
             let status = response.status();
             if !status.is_success() {
+                retry_after = retry_after_header(response.headers());
                 let text = response.text().await.unwrap_or_default();
                 let text = error_detail(self.config.kind, &text);
                 last_error = format!("LLM returned HTTP {status}: {text}");
@@ -1413,6 +1469,35 @@ fn choice_text(payload: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_wait_with_backoff_and_honour_retry_after() {
+        let ms = Duration::from_millis;
+        assert_eq!(retry_delay_with(1, None, 100), ms(200));
+        assert_eq!(retry_delay_with(2, None, 100), ms(400));
+        assert_eq!(retry_delay_with(1, None, 50), ms(100));
+        assert_eq!(retry_delay_with(2, None, 150), ms(600));
+        assert_eq!(
+            retry_delay_with(1, Some(Duration::from_secs(3)), 100),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            retry_delay_with(1, Some(Duration::from_secs(3600)), 100),
+            MAX_RETRY_AFTER
+        );
+        assert_eq!(retry_delay_with(2, Some(Duration::ZERO), 100), ms(400));
+        assert!((50..=150).contains(&random_percent()));
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(retry_after_header(&headers), None);
+        headers.insert(reqwest::header::RETRY_AFTER, " 7 ".parse().unwrap());
+        assert_eq!(retry_after_header(&headers), Some(Duration::from_secs(7)));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "Wed, 21 Oct 2026 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(retry_after_header(&headers), None);
+    }
 
     #[test]
     fn endpoint_appends_chat_completions_once() {

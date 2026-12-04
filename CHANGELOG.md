@@ -244,6 +244,17 @@ All notable changes to RustRAG are documented here.
   deleted. The old statement checked every name and, on a freshly written
   graph without statistics, ran as a nested loop over all edges.
 
+### LLM
+
+- A streamed answer is no longer cut at `LLM_TIMEOUT_SECS` (120 s) in total: a
+  stream is bounded by the silence between two chunks, so a long answer that
+  keeps producing text finishes, while a stalled one ends after the timeout and
+  keeps the text already received. A request that returns one body keeps the
+  total limit. The connection has its own limit (10 s at most).
+- A `Retry-After` of a 429 or 5xx answer (seconds, at most 30) sets the pause
+  before the next attempt; otherwise the pause is 200 ms and 400 ms with a random
+  factor of 0.5 to 1.5, so parallel clients do not retry in step.
+
 ### Pipeline
 
 - A cancel affects only the documents queued before it. It used to set a flag
