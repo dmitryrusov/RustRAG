@@ -20,6 +20,8 @@ Configuration (environment):
     RUSTRAG_WORKSPACE            default workspace (gost)
     BRIDGE_MODEL                 model id advertised by /v1/models (rustrag)
     BRIDGE_API_KEY               required bearer token; the bridge refuses to start without it
+    RUSTRAG_API_TOKEN            token of a RustRAG server with authentication (sent as X-API-Key)
+    RUSTRAG_API_TOKEN_FILE       file whose first non-empty line is that token
     MAX_BODY_BYTES               request body limit (1 MiB)
     DEFAULT_MODE                 retrieval mode (mix)
     DEFAULT_TOP_K                8
@@ -53,6 +55,27 @@ DEFAULT_WORKSPACE = os.environ.get("RUSTRAG_WORKSPACE", "gost")
 BRIDGE_MODEL = os.environ.get("BRIDGE_MODEL", "rustrag")
 BRIDGE_API_KEY = os.environ.get("BRIDGE_API_KEY", "")
 UPSTREAM_TIMEOUT = float(os.environ.get("UPSTREAM_TIMEOUT", "600"))
+
+
+def _upstream_token() -> str:
+    token = os.environ.get("RUSTRAG_API_TOKEN", "").strip()
+    if token:
+        return token
+    path = os.environ.get("RUSTRAG_API_TOKEN_FILE", "").strip()
+    if not path:
+        return ""
+    with open(path, encoding="utf-8") as handle:
+        return next((line.strip() for line in handle if line.strip()), "")
+
+
+UPSTREAM_TOKEN = _upstream_token()
+
+
+def upstream_headers(headers: dict) -> dict:
+    """Add the RustRAG token to the headers of an upstream request."""
+    if UPSTREAM_TOKEN:
+        headers["X-API-Key"] = UPSTREAM_TOKEN
+    return headers
 MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(1024 * 1024)))
 
 DEFAULT_QUERY = {
@@ -87,7 +110,9 @@ def http_json(url: str, payload: dict | None = None, timeout: float = 60) -> dic
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
+    request = urllib.request.Request(
+        url, data=data, headers=upstream_headers(headers), method="POST" if data else "GET"
+    )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
@@ -356,10 +381,12 @@ class Handler(BaseHTTPRequestHandler):
         request = urllib.request.Request(
             f"{RUSTRAG_URL}/query",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "RUSTRAG-WORKSPACE": workspace,
-            },
+            headers=upstream_headers(
+                {
+                    "Content-Type": "application/json",
+                    "RUSTRAG-WORKSPACE": workspace,
+                }
+            ),
             method="POST",
         )
         with urllib.request.urlopen(request, timeout=UPSTREAM_TIMEOUT) as response:
@@ -369,11 +396,13 @@ class Handler(BaseHTTPRequestHandler):
         request = urllib.request.Request(
             f"{RUSTRAG_URL}/query/stream",
             data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/x-ndjson",
-                "RUSTRAG-WORKSPACE": workspace,
-            },
+            headers=upstream_headers(
+                {
+                    "Content-Type": "application/json",
+                    "Accept": "application/x-ndjson",
+                    "RUSTRAG-WORKSPACE": workspace,
+                }
+            ),
             method="POST",
         )
         return urllib.request.urlopen(request, timeout=UPSTREAM_TIMEOUT)

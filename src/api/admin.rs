@@ -37,21 +37,27 @@ pub(super) async fn get_settings(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let principal = super::auth::require_principal(&state, &headers)?;
+    let admin = principal.role == Role::Admin;
     let settings = state
         .settings
         .read()
         .map_err(|_| ApiError::internal("settings lock is poisoned"))?
         .get()
         .clone();
-    let users = state
-        .users
-        .read()
-        .map_err(|_| ApiError::internal("users lock is poisoned"))?
-        .list();
+    // The user list and the file paths are for admins only.
+    let users = if admin {
+        state
+            .users
+            .read()
+            .map_err(|_| ApiError::internal("users lock is poisoned"))?
+            .list()
+    } else {
+        Vec::new()
+    };
     Ok(Json(json!({
         "settings": settings,
         "principal": { "username": principal.username, "role": principal.role.as_str() },
-        "server": server_info(&state),
+        "server": server_info(&state, admin),
         "users": users,
     })))
 }
@@ -175,24 +181,102 @@ pub(super) async fn delete_user(
     }
 }
 
+/// Hidden directory of the server's own files inside the data directory.
+///
+/// A scan of the input directory skips hidden directories, so the password
+/// hashes in `users.json` never reach the index.
+pub(crate) const SERVER_DIR: &str = ".rustrag";
+
 /// Build the shared stores for a data directory.
 pub(super) fn shared(data_dir: &std::path::Path) -> (super::settings::SharedSettings, SharedUsers) {
-    let settings = super::settings::SettingsStore::load(data_dir.join("settings.json"));
-    let users = UserStore::load(data_dir.join("users.json"));
+    let settings = super::settings::SettingsStore::load(server_file(data_dir, "settings.json"));
+    let users = UserStore::load(server_file(data_dir, "users.json"));
     (
         Arc::new(std::sync::RwLock::new(settings)),
         Arc::new(std::sync::RwLock::new(users)),
     )
 }
 
-fn server_info(state: &AppState) -> Value {
+fn server_info(state: &AppState, admin: bool) -> Value {
     let auth = state.auth.is_some();
-    json!({
+    let mut info = json!({
         "version": crate::version(),
         "auth_configured": auth,
-        "users": state.users.read().map(|store| store.list().len()).unwrap_or(0),
         "workspaces": state.registry.list().map(|list| list.len()).unwrap_or(0),
-        "settings_path": state.settings.read().ok().map(|store| store.path().display().to_string()),
-        "users_path": state.users.read().ok().map(|store| store.path().display().to_string()),
-    })
+    });
+    if admin {
+        info["users"] = json!(state
+            .users
+            .read()
+            .map(|store| store.list().len())
+            .unwrap_or(0));
+        info["settings_path"] = json!(state
+            .settings
+            .read()
+            .ok()
+            .map(|store| store.path().display().to_string()));
+        info["users_path"] = json!(state
+            .users
+            .read()
+            .ok()
+            .map(|store| store.path().display().to_string()));
+    }
+    info
+}
+
+/// Path of a server file, moving it from the data directory root where
+/// versions before 0.65.1 kept it.
+///
+/// When the move fails (a read-only mount) the old location is kept.
+fn server_file(data_dir: &std::path::Path, name: &str) -> std::path::PathBuf {
+    let path = data_dir.join(SERVER_DIR).join(name);
+    let legacy = data_dir.join(name);
+    if path.exists() || !legacy.is_file() {
+        return path;
+    }
+    let moved = std::fs::create_dir_all(data_dir.join(SERVER_DIR))
+        .and_then(|()| std::fs::rename(&legacy, &path));
+    match moved {
+        Ok(()) => path,
+        Err(error) => {
+            eprintln!(
+                "rustrag: cannot move {} to {}: {error}",
+                legacy.display(),
+                path.display()
+            );
+            legacy
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_files_move_into_the_hidden_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "rustrag-admin-move-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("users.json"), r#"{"users":[]}"#).unwrap();
+
+        let (settings, users) = shared(&root);
+        assert_eq!(
+            users.read().unwrap().path(),
+            root.join(SERVER_DIR).join("users.json")
+        );
+        assert!(!root.join("users.json").exists());
+        assert!(root.join(SERVER_DIR).join("users.json").is_file());
+        assert_eq!(
+            settings.read().unwrap().path(),
+            root.join(SERVER_DIR).join("settings.json")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

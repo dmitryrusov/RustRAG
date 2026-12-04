@@ -489,7 +489,22 @@ operator secret of at least 16 characters. Protected requests present one of:
 
 `POST /login` accepts JSON or the OAuth2 form, compares in constant time and returns an HS256
 JWT valid for eight hours plus an HttpOnly cookie. `/health`, `/auth-status`, `/login` and
-static assets stay public. This is a shared operator secret, not a multi-user account system.
+static assets stay public; an anonymous `/health` does not show directories or provider
+addresses, and provider URLs never show credentials or a query string.
+
+Users created on the admin page (`/admin`) log in with a name and password. Every request
+re-reads the user list: a disabled or deleted user gets 401, and a `viewer` may only read and
+query (`GET`, `/query*`, `/api/chat`, `/api/generate`, `/documents/paginated`,
+`/workspaces/{name}/query`); anything else is 403. The users and settings are kept in
+`<data dir>/.rustrag/` (moved there from the data directory root on the first start).
+
+Without a token every data endpoint stays open, but the server cannot be administered:
+`PUT /settings` and `/admin/users` answer 403.
+
+A browser request that changes something (any method but `GET`, `HEAD`, `OPTIONS`) is refused
+with 403 when its `Origin` is not the server itself (`Host`, or `X-Forwarded-Host` behind a
+proxy). No CORS headers are sent by default; `RUSTRAG_CORS_ORIGINS` lists other origins
+(comma-separated, `*` for any).
 
 ---
 
@@ -513,8 +528,16 @@ ws/
 ```
 
 `save` writes a full generation and then replaces `meta.json`, which is the commit point. A
-crash leaves the previous generation in force. The directory is single-writer; for shared
-access use PostgreSQL.
+crash leaves the previous generation in force. Every file and directory is flushed to disk
+before `meta.json` names it. A saved generation that misses a record file does not open as
+an empty workspace: it is an error. A reader whose generation was replaced by another process
+during the read reads the new one. The directory is single-writer; for shared access use
+PostgreSQL.
+
+With Qdrant, a `404` in the middle of a scroll, or on the first page of a collection that
+exists, is an error: it used to read as an empty vector list, and the next save deleted every
+point. A save that would leave the collection empty while the workspace still has chunks or
+entities is refused.
 
 ### PostgreSQL
 
@@ -747,7 +770,9 @@ implementation, not a line-by-line port of the Python server.
 - Community detection, GraphRAG-style community reports and LightRAG's evaluation suite are
   not implemented.
 - The file backend assumes a single writer. PostgreSQL is the shared-storage option. A server
-  that only reads (ustrag --vector-ann) notices a save by ustrag-reindex within two seconds
+  that only reads (
+ustrag --vector-ann) notices a save by 
+ustrag-reindex within two seconds
   and reloads the workspace; it refuses its own write requests with 409.
 - Python plugins and custom LightRAG storage adapters cannot be loaded into the Rust binary.
 
@@ -932,7 +957,8 @@ printed in reports or `Debug` output.
 |---|---|
 | `RUSTRAG_DICT` | Dictionary file for indexing, querying and migration. |
 | `RUSTRAG_API_TOKEN` | Shared bearer token. |
-| `RUSTRAG_API_TOKEN_FILE` | File whose first non-empty line is the token. |
+| `RUSTRAG_API_TOKEN_FILE` | File whose first non-empty line is the token (used when `RUSTRAG_API_TOKEN` is empty). |
+| `RUSTRAG_CORS_ORIGINS` | Other browser origins allowed to call the API, comma-separated; `*` allows any. |
 | `RUSTRAG_WORKSPACE` | Default workspace name for the compatibility layer. |
 | `RUSTRAG_EXTERNAL_IMAGES` | Allow fetching external images during parsing. |
 

@@ -17,12 +17,22 @@
 //! The token is never logged and never appears in a response: the login answer
 //! contains a derived JWT, not the secret. JWT validation is a signed
 //! HMAC-SHA256 check with an expiry, and every comparison is constant time.
+//!
+//! A JWT of a named user is checked against the user list on every request: a
+//! disabled or deleted user gets 401, and a `viewer` may only read and query
+//! (anything else is 403). Without a token the admin endpoints (`PUT /settings`,
+//! `/admin/users`) are closed, since anyone who can reach the port would be
+//! the admin.
+//!
+//! A browser request that changes something is refused when its `Origin` is
+//! another site, so a page on the internet cannot post to a server on
+//! `127.0.0.1`. Other origins are allowed by `RUSTRAG_CORS_ORIGINS`.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -33,6 +43,7 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 
 use super::{ApiError, AppState};
+use crate::api::users::Role;
 use crate::error::Error;
 
 /// Environment variable holding the server token.
@@ -104,6 +115,7 @@ impl AuthConfig {
     }
 
     /// Accept the raw token or a valid, unexpired JWT signed with it.
+    #[cfg(test)]
     fn accepts(&self, candidate: &str, now: u64) -> bool {
         if self.matches(candidate) {
             return true;
@@ -112,6 +124,7 @@ impl AuthConfig {
     }
 
     /// Verify the signature and expiry of a JWT.
+    #[cfg(test)]
     fn verify_jwt(&self, token: &str, now: u64) -> bool {
         let mut parts = token.split('.');
         let (Some(header), Some(payload), Some(signature), None) =
@@ -141,15 +154,15 @@ impl AuthConfig {
 
 /// Read the token from `RUSTRAG_API_TOKEN` or `RUSTRAG_API_TOKEN_FILE`.
 ///
-/// An empty or whitespace-only variable disables authentication, which keeps
-/// the previous behaviour for existing deployments.
+/// Both empty or unset disables authentication, which keeps the previous
+/// behaviour for existing deployments. An empty `RUSTRAG_API_TOKEN` falls back
+/// to the file, so a compose file can pass both through.
 pub(crate) fn token_from_env() -> Result<Option<String>, Error> {
     if let Ok(token) = std::env::var(TOKEN_ENV) {
         let token = token.trim();
-        if token.is_empty() {
-            return Ok(None);
+        if !token.is_empty() {
+            return Ok(Some(token.to_string()));
         }
-        return Ok(Some(token.to_string()));
     }
     let Ok(path) = std::env::var(TOKEN_FILE_ENV) else {
         return Ok(None);
@@ -168,26 +181,110 @@ pub(crate) fn token_from_env() -> Result<Option<String>, Error> {
     }
 }
 
-/// Middleware enforcing the configured token.
+/// Middleware enforcing the configured token and the caller's role.
 pub(super) async fn require_token(
     State(state): State<AppState>,
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(auth) = state.auth.as_deref() else {
+    let (method, path) = (request.method(), request.uri().path());
+    if !is_safe(method) && is_cross_site(request.headers(), &state.origins) {
+        return forbidden("cross-site request refused; allow the origin in RUSTRAG_CORS_ORIGINS");
+    }
+    if state.auth.is_none() || is_public(path) {
         return next.run(request).await;
+    }
+    let Some(principal) = principal(&state, request.headers()) else {
+        return unauthorized();
     };
-    if is_public(request.uri().path()) {
-        return next.run(request).await;
+    if principal.role != Role::Admin && !is_read(method, path) {
+        return forbidden("admin role required");
     }
-    let now = unix_now();
-    if candidates(request.headers())
-        .into_iter()
-        .any(|candidate| auth.accepts(&candidate, now))
+    next.run(request).await
+}
+
+/// Methods that do not change anything.
+fn is_safe(method: &Method) -> bool {
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
+}
+
+/// Requests a `viewer` may make: reads and queries.
+fn is_read(method: &Method, path: &str) -> bool {
+    if is_safe(method) {
+        return true;
+    }
+    if *method != Method::POST {
+        return false;
+    }
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    matches!(
+        segments.as_slice(),
+        ["query"]
+            | ["query", "data" | "stream"]
+            | ["api", "chat" | "generate"]
+            | ["documents", "paginated"]
+            | ["workspaces", _, "query"]
+            | ["login"]
+    )
+}
+
+/// Origins allowed besides the server's own (`RUSTRAG_CORS_ORIGINS`).
+pub(crate) const ORIGINS_ENV: &str = "RUSTRAG_CORS_ORIGINS";
+
+/// Comma-separated origins from `RUSTRAG_CORS_ORIGINS`; `*` allows any.
+pub(crate) fn origins_from_env() -> Vec<String> {
+    std::env::var(ORIGINS_ENV)
+        .map(|value| parse_origins(&value))
+        .unwrap_or_default()
+}
+
+fn parse_origins(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|origin| origin.trim().trim_end_matches('/').to_ascii_lowercase())
+        .filter(|origin| !origin.is_empty())
+        .collect()
+}
+
+/// True when a browser sent the request from another site.
+///
+/// A request without `Origin` comes from a non-browser client or a same-origin
+/// navigation. The server's own origin is the `Host` (or `X-Forwarded-Host`
+/// behind a proxy) of the request.
+fn is_cross_site(headers: &HeaderMap, allowed: &[String]) -> bool {
+    let Some(origin) = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let origin = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    if allowed
+        .iter()
+        .any(|allowed| allowed == "*" || *allowed == origin)
     {
-        return next.run(request).await;
+        return false;
     }
-    unauthorized()
+    let Some(authority) = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"))
+    else {
+        return true;
+    };
+    let own = [header::HOST.as_str(), "x-forwarded-host"]
+        .into_iter()
+        .filter_map(|name| headers.get(name).and_then(|value| value.to_str().ok()))
+        .flat_map(|value| value.split(','))
+        .map(|host| host.trim().to_ascii_lowercase());
+    !own.into_iter().any(|host| host == authority)
+}
+
+fn forbidden(message: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"detail": message, "status": "error"})),
+    )
+        .into_response()
 }
 
 /// Paths that stay reachable without a token.
@@ -344,7 +441,7 @@ impl AuthConfig {
         let role = claims
             .get("role")
             .and_then(Value::as_str)
-            .and_then(crate::api::users::Role::parse)?;
+            .and_then(Role::parse)?;
         Some((subject, role))
     }
 }
@@ -360,14 +457,14 @@ pub(super) fn principal(state: &AppState, headers: &HeaderMap) -> Option<Princip
         if auth.matches(&candidate) {
             return Some(Principal {
                 username: "api".to_string(),
-                role: crate::api::users::Role::Admin,
+                role: Role::Admin,
             });
         }
         if let Some((subject, _role)) = auth.claims(&candidate, now) {
             if subject == "api" {
                 return Some(Principal {
                     username: "api".to_string(),
-                    role: crate::api::users::Role::Admin,
+                    role: Role::Admin,
                 });
             }
             let users = state.users.read().ok()?;
@@ -381,8 +478,10 @@ pub(super) fn principal(state: &AppState, headers: &HeaderMap) -> Option<Princip
     None
 }
 
-/// Require a valid session. With authentication disabled the server is a
-/// single-user install, so the caller is the admin.
+/// Require a valid session.
+///
+/// With authentication disabled the caller is an anonymous `guest` viewer:
+/// whoever can reach the port may read and index, but not manage the server.
 pub(super) fn require_principal(
     state: &AppState,
     headers: &HeaderMap,
@@ -390,20 +489,31 @@ pub(super) fn require_principal(
     if state.auth.is_none() {
         return Ok(Principal {
             username: "guest".to_string(),
-            role: crate::api::users::Role::Admin,
+            role: Role::Viewer,
         });
     }
     principal(state, headers).ok_or_else(|| ApiError::unauthorized("Not authenticated"))
 }
 
-/// Require an admin session.
+/// Require an admin session; refused while authentication is disabled.
 pub(super) fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<Principal, ApiError> {
+    if state.auth.is_none() {
+        return Err(ApiError::forbidden(
+            "server administration needs RUSTRAG_API_TOKEN or RUSTRAG_API_TOKEN_FILE",
+        ));
+    }
     let principal = require_principal(state, headers)?;
-    if principal.role == crate::api::users::Role::Admin {
+    if principal.role == Role::Admin {
         Ok(principal)
     } else {
         Err(ApiError::forbidden("admin role required"))
     }
+}
+
+/// Whether the request is from an admin of a server with authentication on.
+pub(super) fn is_admin(state: &AppState, headers: &HeaderMap) -> bool {
+    state.auth.is_some()
+        && principal(state, headers).is_some_and(|principal| principal.role == Role::Admin)
 }
 
 /// Log in a named user. `None` when the name or password does not match.
@@ -527,6 +637,50 @@ mod tests {
             format!("a=b; {COOKIE}=ghi; c=d").parse().unwrap(),
         );
         assert_eq!(candidates(&headers), vec!["abc", "def", "ghi"]);
+    }
+
+    #[test]
+    fn a_viewer_may_read_and_query_only() {
+        for (method, path) in [
+            (Method::GET, "/documents/paginated"),
+            (Method::POST, "/documents/paginated"),
+            (Method::POST, "/query"),
+            (Method::POST, "/query/stream"),
+            (Method::POST, "/api/chat"),
+            (Method::POST, "/workspaces/x/query"),
+        ] {
+            assert!(is_read(&method, path), "{method} {path}");
+        }
+        for (method, path) in [
+            (Method::POST, "/documents/text"),
+            (Method::DELETE, "/documents"),
+            (Method::POST, "/workspaces/x/index"),
+            (Method::POST, "/workspaces/x/close"),
+            (Method::PUT, "/settings"),
+            (Method::POST, "/graph/entity/edit"),
+        ] {
+            assert!(!is_read(&method, path), "{method} {path}");
+        }
+    }
+
+    #[test]
+    fn origins_of_other_sites_are_told_apart() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_cross_site(&headers, &[]));
+        headers.insert(header::HOST, "127.0.0.1:9621".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://127.0.0.1:9621".parse().unwrap());
+        assert!(!is_cross_site(&headers, &[]));
+        headers.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert!(is_cross_site(&headers, &[]));
+        assert!(!is_cross_site(
+            &headers,
+            &parse_origins("https://evil.example/")
+        ));
+        assert!(!is_cross_site(&headers, &parse_origins("*")));
+        headers.insert("x-forwarded-host", "evil.example".parse().unwrap());
+        assert!(!is_cross_site(&headers, &[]));
+        headers.insert(header::ORIGIN, "null".parse().unwrap());
+        assert!(is_cross_site(&headers, &[]));
     }
 
     #[test]

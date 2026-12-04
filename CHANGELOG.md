@@ -172,6 +172,27 @@ All notable changes to RustRAG are documented here.
 
 ### Security
 
+- With a token, a user JWT is checked against the user list on every request:
+  a disabled or deleted user gets 401 at once instead of keeping access for the
+  eight hours of the token, and a `viewer` may only read and query. A viewer
+  could delete documents, edit the graph and upload.
+- Without a token `PUT /settings` and `/admin/users` answer 403. Anyone who
+  could reach the port was the admin and could, for example, create a user.
+- CORS is off by default (`RUSTRAG_CORS_ORIGINS` lists allowed origins, `*` the
+  old behaviour), and a request that changes something with an `Origin` of
+  another site is refused with 403. A page on any site could post to a server
+  on `127.0.0.1`.
+- An anonymous `/health` shows no directories and no provider addresses, and a
+  provider URL never shows credentials or a query string. `GET /settings` lists
+  users and file paths for admins only.
+- `/auth/verify` reports the caller's own name and role; it always answered
+  `admin`. A JSON login with an empty `password` and the token in `api_key` is
+  accepted; the empty field used to hide the next one.
+- `users.json` and `settings.json` move to `<data dir>/.rustrag/` on the first
+  start, where a scan of the input directory never looks.
+- An empty `RUSTRAG_API_TOKEN` falls back to `RUSTRAG_API_TOKEN_FILE`; the
+  compose file passes both, and the OpenAI bridge sends the token to RustRAG.
+
 - `POST /documents/reprocess_failed` read any file the server could open: the
   path came from the `file_source` of a text request or an upload name, so
   `{"file_source": "/data/workspaces/users.json"}` followed by a retry put the
@@ -181,6 +202,20 @@ All notable changes to RustRAG are documented here.
   directory after symlinks are resolved is refused.
 - A scan of the input directory skips the server's own `users.json` and
   `settings.json`.
+
+### Storage
+
+- A file save flushes every record file, the generation directory and
+  `meta.json` to disk before and after the commit. A power loss could leave
+  `meta.json` naming empty files.
+- A saved generation that misses a record file is an error. It opened as an
+  empty workspace, and the next save committed the loss (and deleted the
+  Qdrant points). A reader whose generation another process replaced and
+  removed during the read reads again.
+- A Qdrant `404` in the middle of a scroll, or on the first page while the
+  collection exists, is an error instead of an empty vector list.
+- A save that would delete every Qdrant point while the workspace still has
+  chunks or entities is refused.
 
 ### Pipeline
 

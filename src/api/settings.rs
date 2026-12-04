@@ -1,6 +1,6 @@
 //! Server settings editable from the admin page.
 //!
-//! The settings live in `<data dir>/settings.json` and are loaded once at
+//! The settings live in `<data dir>/.rustrag/settings.json` and are loaded once at
 //! startup. They only supply defaults: a request that names a mode or a limit
 //! keeps its own value, so existing clients are unaffected.
 

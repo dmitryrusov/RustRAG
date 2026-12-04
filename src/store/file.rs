@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::store::graph::GraphStore;
-use crate::store::persist::{read_jsonl, read_vectors, write_atomic, write_jsonl, write_vectors};
+use crate::store::persist::{
+    read_jsonl, read_jsonl_required, read_vectors, read_vectors_required, sync_dir, write_atomic,
+    write_jsonl, write_vectors,
+};
 use crate::store::qdrant::{QdrantStore, VectorStoreConfig};
 use crate::store::records::{
     AssetRecord, DocStatusRecord, DocumentRecord, LlmCacheEntry, StoredChunk, StoredEntity,
@@ -44,6 +47,9 @@ const RELATIONS: &str = "relations.jsonl";
 const VECTORS: &str = "vectors.bin";
 const ASSETS: &str = "assets.jsonl";
 
+/// Reads of a workspace that another process keeps saving before giving up.
+const OPEN_ATTEMPTS: u32 = 5;
+
 /// Prefix of a generation directory (`gen-<nanos>-<pid>`).
 const GENERATION_PREFIX: &str = "gen-";
 
@@ -61,6 +67,68 @@ struct Records {
     relations: Vec<StoredRelation>,
     vectors: Vec<VectorRecord>,
     assets: Vec<AssetRecord>,
+}
+
+/// Read the records of the generation `meta` names.
+///
+/// From version 2 every save writes all record files, so a missing one is an
+/// error rather than an empty list: a generation removed under a reader, or
+/// lost by a crash, must not open as an empty workspace that the next save
+/// commits. A workspace created and never saved, and version 1 (optional files
+/// at the root), are read leniently.
+fn read_records(root: &Path, meta: &Meta, record_root: &Path) -> Result<Records> {
+    if !record_root.is_dir() {
+        return Err(Error::Message(format!(
+            "{} names record generation {} but the directory is missing",
+            root.display(),
+            record_root.display()
+        )));
+    }
+    let external_graph = matches!(meta.graph_store.as_deref(), Some("neo4j" | "postgres"));
+    let external_vectors = meta.vector_store.as_deref() == Some("qdrant");
+    // `info` is written by a save only: a workspace that was created and never
+    // saved (statuses and cache may have been written into it) is lenient.
+    let strict = meta.generation.is_some() && meta.info.is_some();
+    fn jsonl<T: for<'de> Deserialize<'de>>(
+        directory: &Path,
+        name: &str,
+        required: bool,
+    ) -> Result<Vec<T>> {
+        let path = directory.join(name);
+        if required {
+            read_jsonl_required(&path)
+        } else {
+            read_jsonl(&path)
+        }
+    }
+    let entities = if meta.graph_store.as_deref() == Some("neo4j") {
+        Vec::new()
+    } else {
+        jsonl(record_root, ENTITIES, strict && !external_graph)?
+    };
+    let relations = if meta.graph_store.as_deref() == Some("neo4j") {
+        Vec::new()
+    } else {
+        jsonl(record_root, RELATIONS, strict && !external_graph)?
+    };
+    let vectors = if external_vectors {
+        Vec::new()
+    } else if strict {
+        read_vectors_required(&record_root.join(VECTORS))?
+    } else {
+        read_vectors(&record_root.join(VECTORS))?
+    };
+    Ok(Records {
+        documents: jsonl(record_root, DOCUMENTS, strict)?,
+        doc_status: jsonl(record_root, DOC_STATUS, strict)?,
+        // Written by every save, but older releases did not always do so.
+        llm_cache: jsonl(record_root, LLM_CACHE, false)?,
+        chunks: jsonl(record_root, CHUNKS, strict)?,
+        assets: jsonl(record_root, ASSETS, false)?,
+        entities,
+        relations,
+        vectors,
+    })
 }
 
 impl Workspace {
@@ -171,58 +239,34 @@ impl Workspace {
     /// without a configuration, I/O and store failures.
     pub fn open_with_stores(root: impl AsRef<Path>, stores: StoreConfigs<'_>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
-        let meta = read_meta(&root)?.ok_or_else(|| {
-            Error::Message(format!(
-                "{} is not a workspace: {} is missing",
-                root.display(),
-                META
-            ))
-        })?;
-        let record_root = generation_dir(&root, meta.generation.as_deref())?;
-        if !record_root.is_dir() {
-            return Err(Error::Message(format!(
-                "{} names record generation {} but the directory is missing",
-                root.display(),
-                record_root.display()
-            )));
+        let mut attempt = 1;
+        loop {
+            let meta = read_meta(&root)?.ok_or_else(|| {
+                Error::Message(format!(
+                    "{} is not a workspace: {} is missing",
+                    root.display(),
+                    META
+                ))
+            })?;
+            let record_root = generation_dir(&root, meta.generation.as_deref())?;
+            let records = read_records(&root, &meta, &record_root);
+            #[cfg(test)]
+            tests::between_reads(&root);
+            // Another process may have committed a new generation while these
+            // files were read, and removed this one: a file read after that is
+            // missing or empty. A changed `meta.json` says so; read again.
+            if meta.generation.is_some() && attempt < OPEN_ATTEMPTS {
+                let now = read_meta(&root)
+                    .ok()
+                    .flatten()
+                    .and_then(|meta| meta.generation);
+                if now != meta.generation {
+                    attempt += 1;
+                    continue;
+                }
+            }
+            return Self::finish_open(root, meta, records?, stores, record_root);
         }
-
-        let documents = read_jsonl(&record_root.join(DOCUMENTS))?;
-        let doc_status = read_jsonl(&record_root.join(DOC_STATUS))?;
-        let llm_cache = read_jsonl(&record_root.join(LLM_CACHE))?;
-        let chunks: Vec<StoredChunk> = read_jsonl(&record_root.join(CHUNKS))?;
-        let assets = read_jsonl(&record_root.join(ASSETS))?;
-        let entities = if meta.graph_store.as_deref() == Some("neo4j") {
-            Vec::new()
-        } else {
-            read_jsonl(&record_root.join(ENTITIES))?
-        };
-        let relations = if meta.graph_store.as_deref() == Some("neo4j") {
-            Vec::new()
-        } else {
-            read_jsonl(&record_root.join(RELATIONS))?
-        };
-        let vectors = if meta.vector_store.as_deref() == Some("qdrant") {
-            Vec::new()
-        } else {
-            read_vectors(&record_root.join(VECTORS))?
-        };
-        Self::finish_open(
-            root,
-            meta,
-            Records {
-                documents,
-                doc_status,
-                llm_cache,
-                chunks,
-                entities,
-                relations,
-                vectors,
-                assets,
-            },
-            stores,
-            record_root,
-        )
     }
 
     /// Open a workspace, optionally using an external vector store.
@@ -415,6 +459,10 @@ impl Workspace {
         } else {
             write_vectors(&directory.join(VECTORS), &self.vectors)?;
         }
+        // Every file and the generation directory itself are on disk before
+        // `meta.json` names them.
+        sync_dir(&directory)?;
+        sync_dir(&self.root)?;
         let meta = Meta {
             format: FORMAT.to_string(),
             version: VERSION,
@@ -629,4 +677,99 @@ pub(super) fn workspace_label(root: &Path) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("workspace")
         .to_string()
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        static BETWEEN_READS: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    /// Run the test hook after the records are read, before `meta.json` is
+    /// checked again.
+    pub(super) fn between_reads(root: &Path) {
+        let hook = BETWEEN_READS.with(|cell| cell.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            hook(root);
+            BETWEEN_READS.with(|cell| *cell.borrow_mut() = Some(hook));
+        }
+    }
+
+    fn temp(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "rustrag-file-{label}-{}-{nanos}",
+            std::process::id()
+        ))
+    }
+
+    fn saved_with_a_document(root: &Path) -> Workspace {
+        let mut workspace = Workspace::create(root).unwrap();
+        workspace.documents.push(DocumentRecord {
+            id: "a".into(),
+            ..DocumentRecord::default()
+        });
+        workspace.save_files().unwrap();
+        workspace
+    }
+
+    #[test]
+    fn a_missing_record_file_is_an_error_not_an_empty_workspace() {
+        let root = temp("missing");
+        saved_with_a_document(&root);
+        let generation = read_meta(&root).unwrap().unwrap().generation.unwrap();
+        fs::remove_file(root.join(&generation).join(CHUNKS)).unwrap();
+        let error = Workspace::open(&root).err().unwrap();
+        assert!(
+            error.to_string().contains("chunks.jsonl is missing"),
+            "{error}"
+        );
+        fs::remove_file(root.join(&generation).join(DOCUMENTS)).unwrap();
+        assert!(Workspace::open(&root).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_workspace_never_saved_opens_empty() {
+        let root = temp("fresh");
+        Workspace::create(&root).unwrap();
+        let workspace = Workspace::open(&root).unwrap();
+        assert!(workspace.documents.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_generation_replaced_during_the_read_is_read_again() {
+        let root = temp("replaced");
+        saved_with_a_document(&root);
+        let mut fired = false;
+        BETWEEN_READS.with(|cell| {
+            *cell.borrow_mut() = Some(Box::new(move |root: &Path| {
+                if fired {
+                    return;
+                }
+                fired = true;
+                // Another process saves two documents and removes the
+                // generation this reader has just read.
+                let mut other = Workspace::open(root).unwrap();
+                other.documents.push(DocumentRecord {
+                    id: "b".into(),
+                    ..DocumentRecord::default()
+                });
+                other.save_files().unwrap();
+            }));
+        });
+        let workspace = Workspace::open(&root).unwrap();
+        BETWEEN_READS.with(|cell| *cell.borrow_mut() = None);
+        assert_eq!(workspace.documents.len(), 2);
+        let _ = fs::remove_dir_all(&root);
+    }
 }

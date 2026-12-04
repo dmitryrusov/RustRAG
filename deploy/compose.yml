@@ -160,6 +160,12 @@ services:
         condition: service_healthy
     environment:
       RUSTRAG_DATA_DIR: /data/workspaces
+      # Токен API (>= 16 символов) или файл с ним (смонтированный secret).
+      # Пусто — авторизация выключена, /settings и /admin/users закрыты (403).
+      RUSTRAG_API_TOKEN: ${RUSTRAG_API_TOKEN:-}
+      RUSTRAG_API_TOKEN_FILE: ${RUSTRAG_API_TOKEN_FILE:-}
+      # Другие origin браузера, которым разрешены запросы (через запятую).
+      RUSTRAG_CORS_ORIGINS: ${RUSTRAG_CORS_ORIGINS:-}
       # Чистый воркспейс под новый индекс полного корпуса. Создаётся
       # entrypoint'ом при первом старте с Qdrant и PostgreSQL.
       RUSTRAG_DEFAULT_WORKSPACE: ${RUSTRAG_WORKSPACE:-gost}
@@ -221,6 +227,8 @@ services:
       RUSTRAG_WORKSPACE: ${RUSTRAG_WORKSPACE:-gost}
       BRIDGE_MODEL: rustrag
       BRIDGE_API_KEY: ${BRIDGE_API_KEY:-}
+      RUSTRAG_API_TOKEN: ${RUSTRAG_API_TOKEN:-}
+      RUSTRAG_API_TOKEN_FILE: ${RUSTRAG_API_TOKEN_FILE:-}
       DEFAULT_MODE: mix
       DEFAULT_TOP_K: "8"
       DEFAULT_CHUNK_TOP_K: "8"

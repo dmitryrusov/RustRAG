@@ -15,11 +15,17 @@ use crate::store::records::{VectorKind, VectorRecord};
 
 pub(super) const VECTOR_MAGIC: &[u8; 6] = b"SDRV1\n";
 
+/// Read a JSONL file; a missing file is an empty list.
 pub(super) fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let text = fs::read_to_string(path)?;
+    read_jsonl_required(path)
+}
+
+/// Read a JSONL file that must exist.
+pub(super) fn read_jsonl_required<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
+    let text = fs::read_to_string(path).map_err(|error| missing(path, error))?;
     let mut out = Vec::new();
     for (number, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -42,12 +48,49 @@ pub(super) fn write_jsonl<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
     write_atomic(path, body.as_bytes())
 }
 
+/// Name a missing record file in the error.
+fn missing(path: &Path, error: std::io::Error) -> Error {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        Error::Message(format!("{} is missing", path.display()))
+    } else {
+        Error::Io(error)
+    }
+}
+
 pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     // `rename` replaces the target on both Unix and Windows, so a reader sees
     // either the old file or the new one, never a missing or partial file.
+    // The data reaches the disk before the rename and the rename before the
+    // return: after a power loss the name never points at an empty file.
     let temporary = path.with_extension("tmp");
-    fs::write(&temporary, bytes)?;
+    {
+        let mut file = fs::File::create(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
     fs::rename(&temporary, path)?;
+    if let Some(parent) = path.parent() {
+        sync_dir(parent)?;
+    }
+    Ok(())
+}
+
+/// Make the entries of `directory` (created, renamed files) durable.
+///
+/// Windows cannot open a directory as a file and commits a rename with the
+/// file system journal, so there it does nothing.
+pub(super) fn sync_dir(directory: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let directory = if directory.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            directory
+        };
+        fs::File::open(directory)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = directory;
     Ok(())
 }
 
@@ -71,14 +114,24 @@ pub(super) fn write_vectors(path: &Path, vectors: &[VectorRecord]) -> Result<()>
         }
     }
     writer.flush()?;
+    writer
+        .into_inner()
+        .map_err(|error| Error::Io(error.into_error()))?
+        .sync_all()?;
     Ok(())
 }
 
+/// Read the vector file; a missing file is an empty list.
 pub(super) fn read_vectors(path: &Path) -> Result<Vec<VectorRecord>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let file = fs::File::open(path)?;
+    read_vectors_required(path)
+}
+
+/// Read a vector file that must exist.
+pub(super) fn read_vectors_required(path: &Path) -> Result<Vec<VectorRecord>> {
+    let file = fs::File::open(path).map_err(|error| missing(path, error))?;
     let mut reader = BufReader::new(file);
     let mut magic = [0u8; 6];
     reader.read_exact(&mut magic)?;

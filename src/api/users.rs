@@ -1,6 +1,6 @@
 //! Users for the admin page.
 //!
-//! The user list lives in `<data dir>/users.json`. Passwords are stored as
+//! The user list lives in `<data dir>/.rustrag/users.json`. Passwords are stored as
 //! PBKDF2-HMAC-SHA256 hashes (120 000 iterations, 16-byte salt) and are never
 //! serialized back to a client. A user is only accepted for login while it
 //! exists and is not disabled.

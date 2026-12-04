@@ -116,6 +116,8 @@ pub struct AppState {
     pub(crate) vlm: Option<Arc<crate::vlm::VisionClient>>,
     /// Optional bearer token guarding the data endpoints.
     pub(crate) auth: Option<Arc<auth::AuthConfig>>,
+    /// Browser origins allowed besides the server's own.
+    pub(crate) origins: Arc<[String]>,
     /// Workspaces whose interrupted statuses were already repaired.
     recovered: Arc<tokio::sync::Mutex<HashSet<String>>>,
     handles: Arc<RwLock<HashMap<String, Arc<WorkspaceHandle>>>>,
@@ -181,6 +183,7 @@ impl AppState {
             embedder: None,
             vlm: None,
             auth: None,
+            origins: auth::origins_from_env().into(),
             recovered: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
             handles: Arc::new(RwLock::new(HashMap::new())),
             opening: Arc::new(std::sync::Mutex::new(HashMap::new())),
@@ -213,6 +216,31 @@ impl AppState {
 
     fn with_auth_config(mut self, config: auth::AuthConfig) -> Self {
         self.auth = Some(Arc::new(config));
+        self
+    }
+
+    /// Allow browser requests from these origins (`https://host:port`).
+    ///
+    /// The default comes from `RUSTRAG_CORS_ORIGINS`; `*` allows any origin.
+    /// Without an entry only the server's own pages may change data from a
+    /// browser, and no CORS headers are sent.
+    pub fn with_allowed_origins<I, S>(mut self, origins: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.origins = origins
+            .into_iter()
+            .map(|origin| {
+                origin
+                    .into()
+                    .trim()
+                    .trim_end_matches('/')
+                    .to_ascii_lowercase()
+            })
+            .filter(|origin| !origin.is_empty())
+            .collect::<Vec<_>>()
+            .into();
         self
     }
 
@@ -548,6 +576,7 @@ pub fn router(state: AppState) -> Router {
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(64);
+    let cors = cors_layer(&state.origins);
     Router::new()
         .merge(webui::router())
         .merge(compat::router())
@@ -591,8 +620,26 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             auth::require_token,
         ))
-        .layer(CorsLayer::permissive())
+        .layer(cors)
         .with_state(state)
+}
+
+/// CORS for the allowed origins; none means same-origin only.
+fn cors_layer(origins: &[String]) -> CorsLayer {
+    if origins.iter().any(|origin| origin == "*") {
+        return CorsLayer::permissive();
+    }
+    let origins: Vec<axum::http::HeaderValue> = origins
+        .iter()
+        .filter_map(|origin| axum::http::HeaderValue::from_str(origin).ok())
+        .collect();
+    if origins.is_empty() {
+        return CorsLayer::new();
+    }
+    CorsLayer::new()
+        .allow_origin(tower_http::cors::AllowOrigin::list(origins))
+        .allow_methods(tower_http::cors::Any)
+        .allow_headers(tower_http::cors::Any)
 }
 
 /// Seconds a stopping server waits for running requests and the current

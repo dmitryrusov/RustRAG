@@ -893,6 +893,252 @@ async fn login_exchanges_the_token_for_a_jwt_and_a_cookie() {
     let _ = fs::remove_dir_all(&root);
 }
 
+fn bearer(token: &str) -> (&'static str, String) {
+    ("authorization", format!("Bearer {token}"))
+}
+
+#[tokio::test]
+async fn a_viewer_only_reads_and_a_disabled_user_is_logged_out() {
+    let root = temp_workspace("roles");
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let state = AppState::new(registry, Analyzer::new(Lemmatizer::new(None)))
+        .with_default_workspace("demo")
+        .with_admin(&root)
+        .with_api_token(Some(API_TOKEN.to_string()))
+        .unwrap();
+    let app = router(state);
+    let admin = bearer(API_TOKEN);
+    let admin = [(admin.0, admin.1.as_str())];
+
+    let (status, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/admin/users",
+        &admin,
+        Some((
+            "application/json",
+            json!({"username": "reader", "password": "secret123", "role": "viewer"}).to_string(),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/login",
+        &[],
+        Some((
+            "application/json",
+            json!({"username": "reader", "password": "secret123"}).to_string(),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let jwt = bearer(body["access_token"].as_str().unwrap());
+    let viewer = [(jwt.0, jwt.1.as_str())];
+
+    let (status, body, _) = call_with_headers(&app, "GET", "/auth/verify", &viewer, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["role"], "viewer");
+    let (status, _, _) = call_with_headers(&app, "GET", "/workspaces", &viewer, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let query = json!({"query": "договор", "as_of": "2021-01-01"}).to_string();
+    let (status, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/workspaces/demo/query",
+        &viewer,
+        Some(("application/json", query)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for (method, uri) in [
+        ("DELETE", "/documents"),
+        ("POST", "/workspaces/demo/index"),
+        ("POST", "/documents/text"),
+        ("POST", "/graph/entity/create"),
+        ("PUT", "/settings"),
+    ] {
+        let (status, body, _) = call_with_headers(
+            &app,
+            method,
+            uri,
+            &viewer,
+            Some(("application/json", "{}".to_string())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {body}");
+    }
+    let (_, body, _) = call_with_headers(&app, "GET", "/settings", &viewer, None).await;
+    assert_eq!(body["users"], json!([]), "{body}");
+    assert!(body["server"].get("users_path").is_none(), "{body}");
+
+    let (status, body, _) = call_with_headers(
+        &app,
+        "PATCH",
+        "/admin/users/reader",
+        &admin,
+        Some(("application/json", json!({"disabled": true}).to_string())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, _) = call_with_headers(&app, "GET", "/workspaces", &viewer, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _, _) = call_with_headers(&app, "GET", "/auth/verify", &viewer, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(root.join(".rustrag").join("users.json").is_file());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn without_a_token_the_server_cannot_be_administered() {
+    let root = temp_workspace("no-admin");
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let app = router(
+        AppState::new(registry, Analyzer::new(Lemmatizer::new(None)))
+            .with_default_workspace("demo")
+            .with_admin(&root),
+    );
+    let settings = json!({"query": {}}).to_string();
+    let (status, body, _) = call_with_headers(
+        &app,
+        "PUT",
+        "/settings",
+        &[],
+        Some(("application/json", settings)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let user = json!({"username": "mallory", "password": "secret123", "role": "admin"});
+    let (status, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/admin/users",
+        &[],
+        Some(("application/json", user.to_string())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body, _) = call_with_headers(&app, "GET", "/settings", &[], None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["principal"]["role"], "viewer");
+    assert!(body["server"].get("settings_path").is_none(), "{body}");
+    let (status, body, _) = call_with_headers(&app, "GET", "/auth/verify", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["role"], "guest");
+    assert!(!root.join(".rustrag").join("users.json").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn a_page_of_another_site_cannot_change_data() {
+    let (app, root) = app("cross-site");
+    let text = json!({
+        "source": "docs/a.txt",
+        "text": "Статья 1. Текст.",
+        "metadata": {"edition": "2020-01-01"}
+    })
+    .to_string();
+    let (status, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/workspaces/demo/index",
+        &[
+            ("host", "127.0.0.1:9621"),
+            ("origin", "https://evil.example"),
+        ],
+        Some(("application/json", text.clone())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/workspaces/demo/index",
+        &[
+            ("host", "127.0.0.1:9621"),
+            ("origin", "http://127.0.0.1:9621"),
+        ],
+        Some(("application/json", text)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (_, _, headers) = call_with_headers(
+        &app,
+        "OPTIONS",
+        "/workspaces/demo/index",
+        &[
+            ("origin", "https://evil.example"),
+            ("access-control-request-method", "POST"),
+        ],
+        None,
+    )
+    .await;
+    assert!(
+        headers.get("access-control-allow-origin").is_none(),
+        "{headers:?}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn listed_origins_get_cors_headers() {
+    let root = temp_workspace("cors");
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let app = router(
+        AppState::new(registry, Analyzer::new(Lemmatizer::new(None)))
+            .with_default_workspace("demo")
+            .with_allowed_origins(["https://chat.example/"]),
+    );
+    let (_, _, headers) = call_with_headers(
+        &app,
+        "OPTIONS",
+        "/query",
+        &[
+            ("origin", "https://chat.example"),
+            ("access-control-request-method", "POST"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        headers.get("access-control-allow-origin").unwrap(),
+        "https://chat.example"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn health_hides_internal_addresses_from_anonymous_callers() {
+    let (app, root) = app_with_token("health");
+    let (_, body, _) = call_with_headers(&app, "GET", "/health", &[], None).await;
+    assert_eq!(body["working_directory"], "", "{body}");
+    let admin = bearer(API_TOKEN);
+    let (_, body, _) =
+        call_with_headers(&app, "GET", "/health", &[(admin.0, admin.1.as_str())], None).await;
+    assert!(
+        !body["working_directory"].as_str().unwrap().is_empty(),
+        "{body}"
+    );
+    let (status, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/login",
+        &[],
+        Some((
+            "application/json",
+            json!({"password": "", "api_key": API_TOKEN}).to_string(),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[tokio::test]
 async fn auth_disabled_keeps_the_guest_token() {
     let (app, root) = app("guest");

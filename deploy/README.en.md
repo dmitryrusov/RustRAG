@@ -261,6 +261,13 @@ The ports of `rustrag` (18080), the gateway (18083), `rustrag-reindex` (18084)
 and the graph service (18086) are published on `127.0.0.1` only; reach them from
 another machine through a tunnel or a proxy.
 
+Authentication of `rustrag` is off by default. To turn it on, set
+`RUSTRAG_API_TOKEN` (16 characters or more) or `RUSTRAG_API_TOKEN_FILE` (a mounted
+secret file) in `.env`; the compose file passes both to `rustrag` and to the
+gateway, which then sends the token. Without a token `/settings` and
+`/admin/users` answer 403. A browser page of another origin can call the API only
+when it is listed in `RUSTRAG_CORS_ORIGINS`.
+
 ## Maintenance
 
 ```powershell

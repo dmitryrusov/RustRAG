@@ -202,10 +202,7 @@ impl Client {
             if let Some(current) = &offset {
                 body["offset"] = current.clone();
             }
-            let response = match self
-                .post_optional(&self.collection_path("/points/scroll"), body)
-                .await?
-            {
+            let response = match self.scroll_page(body, offset.is_none()).await? {
                 Some(response) => response,
                 None => return Ok(Vec::new()),
             };
@@ -564,10 +561,7 @@ impl Client {
             if let Some(current) = &offset {
                 body["offset"] = current.clone();
             }
-            let response = match self
-                .post_optional(&self.collection_path("/points/scroll"), body)
-                .await?
-            {
+            let response = match self.scroll_page(body, offset.is_none()).await? {
                 Some(response) => response,
                 None => break,
             };
@@ -596,6 +590,33 @@ impl Client {
         }
         states.sort_by_key(|state| state.ord);
         Ok(states)
+    }
+
+    /// One scroll page; `None` when the collection does not exist.
+    ///
+    /// A 404 means "no collection" only on the first page and only when the
+    /// collection is really gone. Anywhere else it is an error: reading it as
+    /// an empty list made a workspace open with no vectors, and its next save
+    /// deleted every point.
+    async fn scroll_page(&self, body: Value, first: bool) -> Result<Option<Value>> {
+        if let Some(response) = self
+            .post_optional(&self.collection_path("/points/scroll"), body)
+            .await?
+        {
+            return Ok(Some(response));
+        }
+        if first && !self.collection_exists().await? {
+            return Ok(None);
+        }
+        Err(Error::Message(format!(
+            "qdrant: collection {} answered 404 to a scroll {}",
+            self.collection,
+            if first {
+                "but exists"
+            } else {
+                "after the first page"
+            }
+        )))
     }
 
     /// Delete points by their physical Qdrant ids.
@@ -1146,6 +1167,61 @@ mod tests {
                 .unwrap();
             std::thread::sleep(Duration::from_millis(300));
         }
+    }
+
+    /// Serve scripted answers: `(status, body)` per request, in order.
+    fn scripted(answers: Vec<(u16, &'static str)>) -> String {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                read_request(&mut stream);
+                let Some((status, body)) = answers.next() else {
+                    return;
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        url
+    }
+
+    const PAGE: &str = r#"{"status":"ok","result":{"points":[{"id":"00000000-0000-0000-0000-000000000001","vector":[1.0],"payload":{"rustrag":true,"id":"c1","kind":"chunk","ord":0}}],"next_page_offset":"00000000-0000-0000-0000-000000000002"}}"#;
+    const MISSING: &str = r#"{"status":{"error":"Not found"}}"#;
+
+    #[test]
+    fn a_collection_lost_in_the_middle_of_a_scroll_is_an_error() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let url = scripted(vec![(200, PAGE), (404, MISSING)]);
+        let client = Client::new(&url, None, "c").unwrap();
+        let error = runtime.block_on(client.load()).unwrap_err();
+        assert!(
+            error.to_string().contains("after the first page"),
+            "{error}"
+        );
+
+        // The first page answers 404 but the collection is there.
+        let url = scripted(vec![
+            (404, MISSING),
+            (200, r#"{"status":"ok","result":{}}"#),
+        ]);
+        let client = Client::new(&url, None, "c").unwrap();
+        let error = runtime.block_on(client.load()).unwrap_err();
+        assert!(error.to_string().contains("but exists"), "{error}");
+
+        // No collection at all: a new workspace, nothing stored yet.
+        let url = scripted(vec![(404, MISSING), (404, MISSING)]);
+        let client = Client::new(&url, None, "c").unwrap();
+        assert!(runtime.block_on(client.load()).unwrap().is_empty());
     }
 
     #[test]

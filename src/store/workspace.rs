@@ -1173,9 +1173,23 @@ impl Workspace {
                     .into(),
             ));
         }
-        // Vectors go first: if the record store then fails, the old metadata
-        // still describes the old state and the orphaned points are replaced by
-        // the next save.
+        // The graph and the vectors go first: if the record store then fails,
+        // the old metadata still describes the old state, and the extra rows
+        // only point at chunks that a reindex of the document writes again.
+        // The other order loses data: records committed before a crash would
+        // name entities the graph never received, and the next save writes the
+        // graph back from that incomplete state.
+        if self.qdrant.is_some()
+            && self.vectors.is_empty()
+            && !(self.chunks.is_empty() && self.entities.is_empty())
+        {
+            // Saving no vectors deletes every point of the collection. With
+            // records in memory that is a failed load, not an empty workspace.
+            return Err(Error::Message(
+                "refusing to delete every Qdrant point: the workspace has records but no vectors"
+                    .into(),
+            ));
+        }
         if let Some(graph) = &self.graph {
             graph.save(&self.entities, &self.relations)?;
         }

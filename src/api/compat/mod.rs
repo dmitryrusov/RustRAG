@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use axum::extract::{Request, State};
 use axum::http::header::VARY;
+use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -214,7 +215,23 @@ pub(super) fn guest_token() -> &'static str {
     GUEST_TOKEN
 }
 
-async fn health(State(state): State<AppState>) -> Json<Value> {
+async fn health(State(state): State<AppState>, headers: HeaderMap) -> Json<Value> {
+    // `/health` is public: an anonymous caller of a server with a token does
+    // not learn its directories and provider addresses, and nobody gets the
+    // credentials or query string of a provider URL.
+    let reveal = state.auth.is_none() || auth::is_admin(&state, &headers);
+    let host = |url: String| {
+        if reveal {
+            redact_url(&url)
+        } else {
+            String::new()
+        }
+    };
+    let directory = if reveal {
+        state.registry.root().display().to_string()
+    } else {
+        String::new()
+    };
     let workspace = selected_workspace()
         .or_else(|| state.default_workspace.clone())
         .unwrap_or_default();
@@ -225,20 +242,20 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
     let judge = state.factcheck_judge();
     Json(json!({
         "status": "healthy",
-        "working_directory": state.registry.root().display().to_string(),
-        "input_directory": state.registry.root().display().to_string(),
+        "working_directory": directory,
+        "input_directory": directory,
         "configuration": {
             "llm_binding": llm_binding,
-            "llm_binding_host": state.llm.as_ref().map(|client| client.config().base_url.clone()).unwrap_or_default(),
+            "llm_binding_host": host(state.llm.as_ref().map(|client| client.config().base_url.clone()).unwrap_or_default()),
             "llm_model": llm_model,
             "judge_binding": judge.map(|client| client.config().kind.as_str()).unwrap_or("none"),
             "judge_model": judge.map(|client| client.config().model.clone()).unwrap_or_else(|| "none".to_string()),
-            "judge_binding_host": judge.map(|client| client.config().base_url.clone()).unwrap_or_default(),
+            "judge_binding_host": host(judge.map(|client| client.config().base_url.clone()).unwrap_or_default()),
             "extraction_binding": if state.llm.is_some() { "llm" } else { "rules" },
             "parser_binding": if state.parser.enabled() { state.parser.kind.as_str() } else { "none" },
-            "parser_binding_host": state.parser.url.clone().unwrap_or_default(),
+            "parser_binding_host": host(state.parser.url.clone().unwrap_or_default()),
             "embedding_binding": state.embedder.as_ref().map(|embedder| embedder.config().kind.as_str()).unwrap_or("local-hash"),
-            "embedding_binding_host": state.embedder.as_ref().map(|embedder| embedder.config().resolved_endpoint()).unwrap_or_default(),
+            "embedding_binding_host": host(state.embedder.as_ref().map(|embedder| embedder.config().resolved_endpoint()).unwrap_or_default()),
             "embedding_model": state.embedder.as_ref().map(|embedder| embedder.config().model.clone()).unwrap_or_else(|| "rustrag-hash-256".to_string()),
             "kv_storage": "JSON",
             "doc_status_storage": "JSON",
@@ -249,7 +266,7 @@ async fn health(State(state): State<AppState>) -> Json<Value> {
             "enable_rerank": state.reranker.is_some(),
             "rerank_binding": state.reranker.as_ref().map(|reranker| reranker.config().kind.as_str()),
             "rerank_model": state.reranker.as_ref().map(|reranker| reranker.config().model.clone()),
-            "rerank_binding_host": state.reranker.as_ref().map(|reranker| reranker.config().endpoint.clone()),
+            "rerank_binding_host": state.reranker.as_ref().map(|reranker| host(reranker.config().endpoint.clone())),
             "rerank_max_async": 1,
             "rerank_timeout": state.reranker.as_ref().map(|reranker| reranker.config().timeout.as_secs()).unwrap_or(0),
             "min_rerank_score": state.reranker.as_ref().map(|reranker| reranker.config().min_score).unwrap_or(0.0),
@@ -286,12 +303,37 @@ async fn auth_status(State(state): State<AppState>) -> Json<Value> {
     Json(auth::status_body(&state))
 }
 
-async fn auth_verify(State(state): State<AppState>) -> Json<Value> {
-    Json(json!({
-        "status": "ok",
-        "auth_mode": if state.auth.is_some() { "enabled" } else { "disabled" },
-        "role": if state.auth.is_some() { "admin" } else { "guest" }
-    }))
+async fn auth_verify(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if state.auth.is_none() {
+        return Json(json!({"status": "ok", "auth_mode": "disabled", "role": "guest"}))
+            .into_response();
+    }
+    match auth::principal(&state, &headers) {
+        Some(principal) => Json(json!({
+            "status": "ok",
+            "auth_mode": "enabled",
+            "username": principal.username,
+            "role": principal.role.as_str()
+        }))
+        .into_response(),
+        None => ApiError::unauthorized("Not authenticated").into_response(),
+    }
+}
+
+/// `url` without user info, query string and fragment.
+fn redact_url(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or_default();
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(index) => rest.split_at(index),
+        None => (rest, ""),
+    };
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    format!("{scheme}://{host}{path}")
 }
 
 /// Exchange the API token for a JWT.
@@ -333,8 +375,9 @@ fn login_credentials(body: &[u8]) -> (Option<String>, String) {
             .map(str::to_string);
         let credential = ["password", "api_key", "token", "access_token"]
             .iter()
-            .find_map(|key| value.get(*key).and_then(Value::as_str))
+            .filter_map(|key| value.get(*key).and_then(Value::as_str))
             .map(str::trim)
+            .find(|value| !value.is_empty())
             .unwrap_or_default()
             .to_string();
         return (username, credential);
@@ -398,4 +441,26 @@ async fn customization() -> Json<Value> {
             "logo_alt": "RustRAG"
         }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_urls_lose_credentials_and_query() {
+        assert_eq!(
+            redact_url("https://user:secret@llm.example:8443/v1?key=abc#x"),
+            "https://llm.example:8443/v1"
+        );
+        assert_eq!(redact_url("http://embed:8000/v1"), "http://embed:8000/v1");
+        assert_eq!(redact_url("http://a@b"), "http://b");
+        assert_eq!(redact_url(""), "");
+    }
+
+    #[test]
+    fn an_empty_credential_does_not_hide_the_next_one() {
+        let (_, credential) = login_credentials(br#"{"password": " ", "api_key": "k"}"#);
+        assert_eq!(credential, "k");
+    }
 }
