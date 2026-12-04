@@ -1072,71 +1072,105 @@ impl Workspace {
         self.graph.as_ref().map(GraphStore::location)
     }
 
+    /// The external graph store of a query-only (`--vector-ann`) workspace.
+    ///
+    /// Such a workspace does not load the graph into memory and reads it by
+    /// key; every other workspace answers from its in-memory rows (which, for
+    /// an external store, were loaded when it was opened).
+    pub(super) fn graph_on_demand(&self) -> Option<&GraphStore> {
+        self.ann_limit.and(self.graph.as_ref())
+    }
+
     /// Graph rows for a bounded UI view.
     ///
-    /// A workspace with an in-memory graph returns its rows (merged by name and
-    /// pair). A workspace whose graph lives in PostgreSQL expands a bounded
-    /// neighbourhood: the best-connected node for an overview, or `label`
-    /// itself, for `max_depth` hops up to `max_nodes`. The cost follows the
-    /// bounds, not the corpus, so the WebUI graph page works on a full GOST
-    /// collection without loading millions of rows.
+    /// A workspace with an in-memory graph returns its rows in force on
+    /// `as_of` (merged by name and pair). A query-only workspace with an external graph expands a bounded
+    /// neighbourhood: the best-connected node in force on `as_of` for an
+    /// overview, or `label` itself, for `max_depth` hops up to `max_nodes`.
+    /// Every hop reads only the edges of the nodes it reached last, in force on
+    /// `as_of` and bounded per node, so the cost follows the bounds and not
+    /// the corpus.
     ///
-    /// Neo4j keeps its in-memory behaviour through [`GraphStore`].
+    /// # Errors
+    ///
+    /// Graph store failures.
     pub fn graph_slice(
         &self,
         label: Option<&str>,
         max_depth: usize,
         max_nodes: usize,
-    ) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
-        if !self.entities.is_empty() || !self.relations.is_empty() {
-            return Ok((
-                merge_entities(self.entities.clone()),
-                merge_relations(self.relations.clone()),
-            ));
-        }
-        let Some(graph) = self.graph.as_ref() else {
-            return Ok((Vec::new(), Vec::new()));
+        as_of: Date,
+    ) -> Result<GraphSlice> {
+        let Some(graph) = self.graph_on_demand() else {
+            // Rows of other editions are dropped before the merge, which
+            // would otherwise widen the window (and the description) of a
+            // name with the rows of an edition no longer in force.
+            return Ok(GraphSlice {
+                entities: merge_entities(
+                    self.entities
+                        .iter()
+                        .filter(|entity| entity.window.is_valid_on(as_of))
+                        .cloned()
+                        .collect(),
+                ),
+                relations: merge_relations(
+                    self.relations
+                        .iter()
+                        .filter(|relation| relation.window.is_valid_on(as_of))
+                        .cloned()
+                        .collect(),
+                ),
+                truncated: false,
+            });
         };
         let max_nodes = max_nodes.clamp(1, 5000);
         let root = match label {
-            None | Some("") | Some("*") => {
-                // The overview starts at the best-connected node: the top nodes
-                // by degree rarely connect to each other, so a flat "top N"
-                // slice would show nodes without edges.
-                let (entities, _) = graph.top_graph(1, 0)?;
-                match entities.first() {
-                    Some(entity) => entity.name.clone(),
-                    None => return Ok((Vec::new(), Vec::new())),
-                }
-            }
+            // The overview starts at the best-connected node: the top nodes
+            // by degree rarely connect to each other, so a flat "top N"
+            // slice would show nodes without edges.
+            None | Some("") | Some("*") => match graph.top_names(1, as_of)?.into_iter().next() {
+                Some(name) => name,
+                None => return Ok(GraphSlice::default()),
+            },
             Some(name) => name.to_string(),
         };
 
-        let mut entities = graph.load_names(std::slice::from_ref(&root), None)?;
+        let mut entities = graph.load_names(std::slice::from_ref(&root), Some(as_of))?;
+        if entities.is_empty() {
+            return Ok(GraphSlice::default());
+        }
         let mut relations: Vec<StoredRelation> = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::iter::once(root.clone()).collect();
         let mut frontier = vec![root];
-        let mut seen: std::collections::HashSet<String> = frontier.iter().cloned().collect();
+        let mut truncated = false;
         for _ in 0..max_depth.clamp(1, 10) {
-            let incident = graph.load_incident(&frontier, None)?;
-            relations.extend(incident);
+            let incident = graph.load_incident(&frontier, Some(as_of))?;
             let mut next = Vec::new();
-            for relation in &relations {
+            for relation in &incident {
                 for neighbour in [&relation.src, &relation.tgt] {
+                    if seen.contains(neighbour) {
+                        continue;
+                    }
                     if seen.len() >= max_nodes {
-                        break;
+                        truncated = true;
+                        continue;
                     }
-                    if seen.insert(neighbour.clone()) {
-                        next.push(neighbour.clone());
-                    }
+                    seen.insert(neighbour.clone());
+                    next.push(neighbour.clone());
                 }
             }
+            relations.extend(incident);
             if next.is_empty() {
                 break;
             }
-            entities.extend(graph.load_names(&next, None)?);
+            entities.extend(graph.load_names(&next, Some(as_of))?);
             frontier = next;
         }
-        Ok((merge_entities(entities), merge_relations(relations)))
+        Ok(GraphSlice {
+            entities: merge_entities(entities),
+            relations: merge_relations(relations),
+            truncated,
+        })
     }
 
     /// True for a date-filtered, read-only view.
@@ -1303,14 +1337,27 @@ pub fn window_meta(window: Window) -> DocumentMeta {
     }
 }
 
+/// Graph rows of a bounded UI view; see [`Workspace::graph_slice`].
+#[derive(Debug, Default)]
+pub struct GraphSlice {
+    /// Entities, one row per name.
+    pub entities: Vec<StoredEntity>,
+    /// Relations, one row per endpoint pair.
+    pub relations: Vec<StoredRelation>,
+    /// True when the expansion stopped at the node limit.
+    pub truncated: bool,
+}
+
 /// Collapse entity occurrences that share a name into one row.
 fn merge_entities(rows: Vec<StoredEntity>) -> Vec<StoredEntity> {
     let mut merged: Vec<StoredEntity> = Vec::new();
+    let mut sources: Vec<std::collections::HashSet<String>> = Vec::new();
     let mut positions: HashMap<String, usize> = HashMap::new();
     for mut row in rows {
         match positions.get(&row.name) {
             Some(&index) => {
                 let existing = &mut merged[index];
+                let known = &mut sources[index];
                 if existing.description.is_empty() {
                     existing.description = std::mem::take(&mut row.description);
                 }
@@ -1321,7 +1368,7 @@ fn merge_entities(rows: Vec<StoredEntity>) -> Vec<StoredEntity> {
                     existing.file_path = std::mem::take(&mut row.file_path);
                 }
                 for id in row.source_ids {
-                    if !existing.source_ids.contains(&id) {
+                    if known.insert(id.clone()) {
                         existing.source_ids.push(id);
                     }
                 }
@@ -1329,6 +1376,7 @@ fn merge_entities(rows: Vec<StoredEntity>) -> Vec<StoredEntity> {
             }
             None => {
                 positions.insert(row.name.clone(), merged.len());
+                sources.push(row.source_ids.iter().cloned().collect());
                 merged.push(row);
             }
         }
@@ -1339,12 +1387,14 @@ fn merge_entities(rows: Vec<StoredEntity>) -> Vec<StoredEntity> {
 /// Collapse relation rows that share an endpoint pair into one row.
 fn merge_relations(rows: Vec<StoredRelation>) -> Vec<StoredRelation> {
     let mut merged: Vec<StoredRelation> = Vec::new();
+    let mut sources: Vec<std::collections::HashSet<String>> = Vec::new();
     let mut positions: HashMap<(String, String), usize> = HashMap::new();
     for mut row in rows {
         let key = crate::retrieval::graph::pair_key(&row.src, &row.tgt);
         match positions.get(&key) {
             Some(&index) => {
                 let existing = &mut merged[index];
+                let known = &mut sources[index];
                 if existing.description.is_empty() {
                     existing.description = std::mem::take(&mut row.description);
                 }
@@ -1355,7 +1405,7 @@ fn merge_relations(rows: Vec<StoredRelation>) -> Vec<StoredRelation> {
                     existing.weight = row.weight;
                 }
                 for id in row.source_ids {
-                    if !existing.source_ids.contains(&id) {
+                    if known.insert(id.clone()) {
                         existing.source_ids.push(id);
                     }
                 }
@@ -1363,6 +1413,7 @@ fn merge_relations(rows: Vec<StoredRelation>) -> Vec<StoredRelation> {
             }
             None => {
                 positions.insert(key, merged.len());
+                sources.push(row.source_ids.iter().cloned().collect());
                 merged.push(row);
             }
         }
@@ -1394,6 +1445,33 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn graph_slice_merges_only_rows_in_force() {
+        let mut workspace = workspace_with(Vec::new(), Vec::new());
+        let date = |text: &str| Some(Date::parse(text).unwrap());
+        let row = |description: &str, from: &str, to: Option<&str>| StoredEntity {
+            name: "steel".into(),
+            description: description.into(),
+            source_ids: vec![description.into()],
+            window: Window {
+                valid_from: date(from),
+                valid_to: to.and_then(date),
+            },
+            ..StoredEntity::default()
+        };
+        workspace.entities = vec![
+            row("old", "2000-01-01", Some("2010-01-01")),
+            row("new", "2010-01-01", None),
+        ];
+        let slice = workspace
+            .graph_slice(None, 1, 10, Date::parse("2024-01-01").unwrap())
+            .unwrap();
+        assert_eq!(slice.entities.len(), 1);
+        assert_eq!(slice.entities[0].description, "new");
+        assert_eq!(slice.entities[0].source_ids, ["new"]);
+        assert_eq!(slice.entities[0].window.valid_from, date("2010-01-01"));
     }
 
     #[test]

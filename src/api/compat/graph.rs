@@ -11,10 +11,11 @@ use serde_json::{json, Value};
 use super::{today, workspace};
 use crate::api::cache::WorkspaceHandle;
 use crate::api::{ApiError, AppState};
+use crate::edition::Date;
 use crate::pipeline::LocalEmbedder;
-use crate::store::records::{StoredEntity, StoredRelation, VectorKind, VectorRecord};
+use crate::store::records::{VectorKind, VectorRecord};
 use crate::store::{
-    EntityCreate, EntityEdit, GraphReport, RelationCreate, RelationEdit, Workspace,
+    EntityCreate, EntityEdit, GraphReport, GraphSlice, RelationCreate, RelationEdit, Workspace,
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -31,33 +32,51 @@ pub(super) async fn graphs(
     State(state): State<AppState>,
     Query(request): Query<GraphRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let workspace = workspace(&state).await?;
-    let workspace = workspace.read().await;
-    let label = request.label.as_deref().unwrap_or("*");
+    let label = request.label.unwrap_or_else(|| "*".to_string());
     let depth = request.max_depth.unwrap_or(3).clamp(1, 10);
     let nodes = request.max_nodes.unwrap_or(1000).clamp(1, 5000);
-    // The slice is bounded by `nodes`, so a PostgreSQL workspace answers from
+    let as_of = today();
+    // The slice is bounded by `nodes`, so a query-only workspace answers from
     // keys instead of materializing the whole graph.
-    let (entities, relations) = workspace
-        .graph_slice(Some(label), depth, nodes)
-        .map_err(ApiError::from)?;
-    let view = graph_view(&entities, &relations, label, depth, nodes);
+    let view = read_graph(&state, move |workspace| {
+        let slice = workspace.graph_slice(Some(&label), depth, nodes, as_of)?;
+        Ok(graph_view(&slice, &label, depth, nodes, as_of))
+    })
+    .await?;
     Ok(Json(view))
 }
 
+/// Run `read` on the default workspace on the blocking pool.
+///
+/// A graph read may make PostgreSQL round trips or walk the whole in-memory
+/// graph; neither may occupy an async worker.
+async fn read_graph<T, F>(state: &AppState, read: F) -> Result<T, ApiError>
+where
+    F: FnOnce(&Workspace) -> crate::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let handle = workspace(state).await?;
+    let guard = handle.read_owned().await;
+    tokio::task::spawn_blocking(move || read(&guard))
+        .await
+        .map_err(|error| ApiError::internal(format!("graph read failed: {error}")))?
+        .map_err(ApiError::from)
+}
+
 fn graph_view(
-    entities: &[StoredEntity],
-    relations: &[StoredRelation],
+    slice: &GraphSlice,
     label: &str,
     max_depth: usize,
     max_nodes: usize,
+    as_of: Date,
 ) -> Value {
-    let as_of = today();
-    let entities: Vec<_> = entities
+    let entities: Vec<_> = slice
+        .entities
         .iter()
         .filter(|entity| entity.window.is_valid_on(as_of))
         .collect();
-    let relations: Vec<_> = relations
+    let relations: Vec<_> = slice
+        .relations
         .iter()
         .filter(|relation| relation.window.is_valid_on(as_of))
         .collect();
@@ -170,20 +189,13 @@ fn graph_view(
     json!({
         "nodes": nodes,
         "edges": edges,
-        "is_truncated": total > max_nodes
+        "is_truncated": total > max_nodes || slice.truncated
     })
 }
 
 pub(super) async fn labels(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let workspace = workspace(&state).await?;
-    let workspace = workspace.read().await;
-    let mut names: Vec<&str> = workspace
-        .entities()
-        .iter()
-        .filter(|entity| entity.window.is_valid_on(today()))
-        .map(|entity| entity.name.as_str())
-        .collect();
-    names.sort();
+    let as_of = today();
+    let names = read_graph(&state, move |workspace| workspace.entity_labels(as_of)).await?;
     Ok(Json(json!(names)))
 }
 
@@ -196,122 +208,29 @@ pub(super) async fn popular_labels(
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(300)
         .clamp(1, 1000);
-    let workspace = workspace(&state).await?;
-    let workspace = workspace.read().await;
-    let degree = degree_map(&workspace);
-    let mut names: Vec<String> = workspace
-        .entities()
-        .iter()
-        .filter(|entity| entity.window.is_valid_on(today()))
-        .map(|entity| entity.name.clone())
-        .collect();
-    names.sort_by(|left, right| {
-        degree
-            .get(right)
-            .copied()
-            .unwrap_or(0)
-            .cmp(&degree.get(left).copied().unwrap_or(0))
-            .then_with(|| left.cmp(right))
-    });
-    names.truncate(limit);
+    let as_of = today();
+    let names = read_graph(&state, move |workspace| {
+        workspace.popular_entity_labels(limit, as_of)
+    })
+    .await?;
     Ok(Json(json!(names)))
-}
-
-const SEARCH_STOPWORDS: &[&str] = &[
-    "сталь",
-    "стали",
-    "сталью",
-    "сплав",
-    "сплава",
-    "сплавов",
-    "марка",
-    "марки",
-    "марок",
-    "гост",
-    "стандарт",
-    "стандарта",
-];
-
-fn normalize_search(value: &str) -> String {
-    value
-        .to_lowercase()
-        .replace('ё', "е")
-        .chars()
-        .map(|character| match character {
-            'a' => 'а',
-            'b' => 'в',
-            'c' => 'с',
-            'e' => 'е',
-            'h' => 'н',
-            'k' => 'к',
-            'm' => 'м',
-            'o' => 'о',
-            'p' => 'р',
-            't' => 'т',
-            'x' => 'х',
-            'y' => 'у',
-            other => other,
-        })
-        .collect()
-}
-
-fn search_tokens(query: &str) -> Vec<String> {
-    let normalized = normalize_search(query);
-    let tokens: Vec<String> = normalized
-        .split(|character: char| !character.is_alphanumeric() && character != '-')
-        .filter(|token| token.len() >= 2 && !SEARCH_STOPWORDS.contains(token))
-        .map(str::to_string)
-        .collect();
-    if tokens.is_empty() {
-        vec![normalized]
-    } else {
-        tokens
-    }
 }
 
 pub(super) async fn search_labels(
     State(state): State<AppState>,
     Query(request): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let query = normalize_search(&request.get("q").cloned().unwrap_or_default());
-    let tokens = search_tokens(&query);
+    let query = request.get("q").cloned().unwrap_or_default();
     let limit = request
         .get("limit")
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(50)
         .clamp(1, 100);
-    let workspace = workspace(&state).await?;
-    let workspace = workspace.read().await;
-    let mut scored: Vec<(u8, String)> = workspace
-        .entities()
-        .iter()
-        .filter(|entity| entity.window.is_valid_on(today()))
-        .filter_map(|entity| {
-            let name = normalize_search(&entity.name);
-            let matched = tokens
-                .iter()
-                .filter(|token| name.contains(token.as_str()))
-                .count();
-            if matched == 0 {
-                return None;
-            }
-            let rank = if name == query {
-                0
-            } else if tokens.iter().all(|token| name.contains(token.as_str())) {
-                1
-            } else {
-                2
-            };
-            Some((rank, entity.name.clone()))
-        })
-        .collect();
-    scored.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-    scored.dedup_by(|left, right| left.1 == right.1);
-    let names: Vec<String> = scored
-        .into_iter()
-        .map(|(_, name)| name)
-        .take(limit)
-        .collect();
+    let as_of = today();
+    let names = read_graph(&state, move |workspace| {
+        workspace.search_entity_labels(&query, limit, as_of)
+    })
+    .await?;
     Ok(Json(json!(names)))
 }
 
@@ -320,28 +239,9 @@ pub(super) async fn entity_exists(
     Query(request): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     let name = request.get("name").cloned().unwrap_or_default();
-    let workspace = workspace(&state).await?;
-    let workspace = workspace.read().await;
-    let exists = workspace
-        .entities()
-        .iter()
-        .any(|entity| entity.name == name && entity.window.is_valid_on(today()));
+    let as_of = today();
+    let exists = read_graph(&state, move |workspace| workspace.has_entity(&name, as_of)).await?;
     Ok(Json(json!({"exists": exists})))
-}
-
-fn degree_map(workspace: &Workspace) -> HashMap<String, usize> {
-    let mut degree = HashMap::new();
-    for relation in workspace
-        .relations()
-        .iter()
-        .filter(|relation| relation.window.is_valid_on(today()))
-    {
-        *degree.entry(relation.src.clone()).or_insert(0) += 1;
-        if relation.src != relation.tgt {
-            *degree.entry(relation.tgt.clone()).or_insert(0) += 1;
-        }
-    }
-    degree
 }
 
 #[derive(Debug, Deserialize)]

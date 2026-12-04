@@ -61,12 +61,19 @@ enum Command {
         Option<Date>,
         Sender<Result<Vec<(String, usize)>>>,
     ),
-    /// Best-connected entities and their incident edges, for the UI graph.
-    TopGraph(
+    /// Entity names in force on a date, best connected first.
+    TopNames(usize, Date, Sender<Result<Vec<String>>>),
+    /// Entity names in force on a date matching a normalized query and its
+    /// words.
+    SearchNames(
+        String,
+        Vec<String>,
         usize,
-        usize,
-        Sender<Result<(Vec<StoredEntity>, Vec<StoredRelation>)>>,
+        Date,
+        Sender<Result<Vec<String>>>,
     ),
+    /// Distinct entity names in force on a date.
+    Labels(Date, Sender<Result<Vec<String>>>),
     Save(Vec<StoredEntity>, Vec<StoredRelation>, Sender<Result<()>>),
     Delete(Sender<Result<()>>),
     Shutdown,
@@ -186,13 +193,26 @@ impl PgGraphStore {
         self.ask(|reply| Command::LoadDegrees(names, as_of, reply))
     }
 
-    /// Best-connected entities and their incident edges.
-    pub(super) fn top_graph(
+    /// Entity names in force on `as_of`, by the stored degree.
+    pub(super) fn top_names(&self, limit: usize, as_of: Date) -> Result<Vec<String>> {
+        self.ask(|reply| Command::TopNames(limit, as_of, reply))
+    }
+
+    /// Entity names in force on `as_of` matching a WebUI search.
+    pub(super) fn search_names(
         &self,
-        max_nodes: usize,
-        max_edges: usize,
-    ) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
-        self.ask(|reply| Command::TopGraph(max_nodes, max_edges, reply))
+        query: &str,
+        limit: usize,
+        as_of: Date,
+    ) -> Result<Vec<String>> {
+        let query = crate::store::graph_names::normalize(query);
+        let tokens = crate::store::graph_names::search_tokens(&query);
+        self.ask(|reply| Command::SearchNames(query, tokens, limit, as_of, reply))
+    }
+
+    /// Distinct entity names in force on `as_of`.
+    pub(super) fn labels(&self, as_of: Date) -> Result<Vec<String>> {
+        self.ask(|reply| Command::Labels(as_of, reply))
     }
 
     /// Reconcile the workspace graph.

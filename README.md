@@ -478,6 +478,14 @@ upload, status tracking, graph browsing, entity and relation editing, query mode
 answers. A server-injected workspace switcher lists `GET /workspaces`, stores the selection in
 `localStorage` and sends the `RUSTRAG-WORKSPACE` header on same-origin requests.
 
+The graph page also works on a query-only server (`--vector-ann`) whose graph is in PostgreSQL
+and is not loaded into memory. The overview starts at the best-connected entity, read from the
+`rustrag_graph_degree` table that every save keeps current (a workspace saved by an older
+release is filled once when the server opens it). Each hop reads only the edges of the nodes
+reached last, in force today and bounded per node. The label list, popular labels, label
+search and the entity check read the database too; the search uses a trigram index when the
+`pg_trgm` extension can be installed and a scan of the workspace's names otherwise.
+
 ### Authentication
 
 Authentication is opt-in. Set `RUSTRAG_API_TOKEN` or `RUSTRAG_API_TOKEN_FILE` to a shared

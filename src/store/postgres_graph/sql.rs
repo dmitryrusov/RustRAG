@@ -79,7 +79,31 @@ const SCHEMA: &[&str] = &[
     "drop index if exists rustrag_graph_relation_tgt",
     "create index if not exists rustrag_graph_relation_ord
         on rustrag_graph_relation (workspace, ord)",
+    // Node degree (distinct neighbours over every stored edge), kept by
+    // `save` for the names whose edges it changed. The WebUI overview and the
+    // popular labels read the top of it instead of grouping every edge.
+    "create table if not exists rustrag_graph_degree (
+        workspace text not null,
+        name text not null,
+        degree bigint not null,
+        primary key (workspace, name)
+    )",
+    "create index if not exists rustrag_graph_degree_rank
+        on rustrag_graph_degree (workspace, degree desc, name collate \"C\")",
 ];
+
+/// Statements that speed up the name search but need the `pg_trgm`
+/// extension. A database where it cannot be installed still answers the
+/// search, by a scan of the workspace's names.
+const SEARCH_INDEX: &[&str] = &[
+    "create extension if not exists pg_trgm",
+    "create index if not exists rustrag_graph_occurrence_search
+        on rustrag_graph_occurrence using gin ((translate(lower(name), 'ёabcehkmoptxy', 'еавсенкмортху')) gin_trgm_ops)",
+];
+
+/// The search form of a name; the same fold as `graph_names::normalize` and
+/// the expression of `rustrag_graph_occurrence_search`.
+const SEARCH_NAME: &str = "translate(lower(name), 'ёabcehkmoptxy', 'еавсенкмортху')";
 
 pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -105,7 +129,11 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
             return;
         }
     };
-    if let Err(error) = runtime.block_on(ensure_schema(&pool)) {
+    let ready = runtime.block_on(async {
+        ensure_schema(&pool).await?;
+        ensure_degrees(&pool, &workspace).await
+    });
+    if let Err(error) = ready {
         let message = redact_secret(&error.to_string(), &url);
         while let Ok(command) = rx.recv() {
             reject(command, &message);
@@ -139,8 +167,16 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
                 let _ =
                     reply.send(runtime.block_on(load_degrees(&pool, &workspace, &names, as_of)));
             }
-            Command::TopGraph(nodes, edges, reply) => {
-                let _ = reply.send(runtime.block_on(top_graph(&pool, &workspace, nodes, edges)));
+            Command::TopNames(limit, as_of, reply) => {
+                let _ = reply.send(runtime.block_on(top_names(&pool, &workspace, limit, as_of)));
+            }
+            Command::SearchNames(query, tokens, limit, as_of, reply) => {
+                let _ = reply.send(runtime.block_on(search_names(
+                    &pool, &workspace, &query, &tokens, limit, as_of,
+                )));
+            }
+            Command::Labels(as_of, reply) => {
+                let _ = reply.send(runtime.block_on(labels(&pool, &workspace, as_of)));
             }
             Command::Save(entities, relations, reply) => {
                 let _ =
@@ -177,7 +213,10 @@ fn reject(command: Command, message: &str) {
         Command::LoadDegrees(_, _, reply) => {
             let _ = reply.send(Err(error()));
         }
-        Command::TopGraph(_, _, reply) => {
+        Command::TopNames(_, _, reply) | Command::Labels(_, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::SearchNames(_, _, _, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::Save(_, _, reply) => {
@@ -204,6 +243,98 @@ async fn ensure_schema(pool: &PgPool) -> Result<()> {
             .execute(pool)
             .await
             .map_err(db_error)?;
+    }
+    for statement in SEARCH_INDEX {
+        // Optional: a role without CREATE on the database cannot install
+        // the extension, and two servers starting together may race on the
+        // index; the search works without it.
+        if sqlx::query(statement).execute(pool).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Serializes the degree upkeep of one workspace: `save` and the first fill
+/// count edges that the other may be changing.
+async fn lock_degrees(tx: &mut Transaction<'_, Postgres>, workspace: &str) -> Result<()> {
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended('rustrag_graph_degree:' || $1, 0))")
+        .bind(workspace)
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
+    Ok(())
+}
+
+/// Fill the degree table of a workspace saved before it existed.
+///
+/// A workspace with edges and no degree row was written by an older
+/// release; the fill groups its edges once. Every later save keeps the table
+/// current.
+async fn ensure_degrees(pool: &PgPool, workspace: &str) -> Result<()> {
+    let missing: bool = sqlx::query_scalar(
+        "select exists (select 1 from rustrag_graph_relation where workspace = $1)
+            and not exists (select 1 from rustrag_graph_degree where workspace = $1)",
+    )
+    .bind(workspace)
+    .fetch_one(pool)
+    .await
+    .map_err(db_error)?;
+    if !missing {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    lock_degrees(&mut tx, workspace).await?;
+    sqlx::query(
+        "insert into rustrag_graph_degree (workspace, name, degree)
+         select $1, name, count(distinct other collate \"C\")
+         from (
+             select src as name, tgt as other from rustrag_graph_relation where workspace = $1
+             union all
+             select tgt, src from rustrag_graph_relation where workspace = $1
+         ) edges
+         where not exists (select 1 from rustrag_graph_degree where workspace = $1)
+         group by name",
+    )
+    .bind(workspace)
+    .execute(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    tx.commit().await.map_err(db_error)
+}
+
+/// Recount the degrees of `names` inside a save.
+async fn refresh_degrees(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    names: &[String],
+) -> Result<()> {
+    for chunk in names.chunks(BATCH) {
+        sqlx::query("delete from rustrag_graph_degree where workspace = $1 and name = any($2)")
+            .bind(workspace)
+            .bind(chunk.to_vec())
+            .execute(&mut **tx)
+            .await
+            .map_err(db_error)?;
+        sqlx::query(
+            "insert into rustrag_graph_degree (workspace, name, degree)
+             select $1, name, count(distinct other collate \"C\")
+             from (
+                 select r.src as name, r.tgt as other
+                 from unnest($2::text[]) as n(name)
+                 join rustrag_graph_relation r on r.workspace = $1 and r.src = n.name
+                 union all
+                 select r.tgt, r.src
+                 from unnest($2::text[]) as n(name)
+                 join rustrag_graph_relation r on r.workspace = $1 and r.tgt = n.name
+             ) edges
+             group by name",
+        )
+        .bind(workspace)
+        .bind(chunk.to_vec())
+        .execute(&mut **tx)
+        .await
+        .map_err(db_error)?;
     }
     Ok(())
 }
@@ -644,78 +775,121 @@ fn relation_from_row(row: &sqlx::postgres::PgRow) -> Result<StoredRelation> {
     })
 }
 
-/// Bounded graph view: the best-connected entities and their incident edges.
+/// Entity names in force on `as_of`, best connected first.
 ///
-/// The WebUI graph page needs a few hundred nodes, not the whole corpus. The
-/// degrees are computed in SQL, so the transfer and the memory follow
-/// `max_nodes`, not the number of stored rows.
-async fn top_graph(
+/// The rank index of `rustrag_graph_degree` is read from the top and stops at
+/// `limit` names that have an occurrence in force, so the cost does not grow
+/// with the number of edges. Names without an edge are not listed.
+async fn top_names(
     pool: &PgPool,
     workspace: &str,
-    max_nodes: usize,
-    max_edges: usize,
-) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
-    let name_rows = sqlx::query(
-        "with endpoint as (
-             select src as name from rustrag_graph_relation where workspace = $1
-             union all
-             select tgt as name from rustrag_graph_relation where workspace = $1
-         )
-         select name, count(*) as degree
-         from endpoint
-         group by name
-         order by degree desc, name
-         limit $2",
-    )
-    .bind(workspace)
-    .bind(max_nodes as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(db_error)?;
-    let names: Vec<String> = name_rows
-        .iter()
-        .map(|row| row.try_get("name").map_err(db_error))
-        .collect::<std::result::Result<_, _>>()?;
-    if names.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
+    limit: usize,
+    as_of: Date,
+) -> Result<Vec<String>> {
+    let (filter_sql, filter) = window_filter(Some(as_of), 3, "o.");
+    let sql = format!(
+        "select d.name
+         from rustrag_graph_degree d
+         where d.workspace = $1
+           and exists (select 1 from rustrag_graph_occurrence o
+                       where o.workspace = $1 and o.name = d.name {filter_sql})
+         order by d.degree desc, d.name collate \"C\"
+         limit $2"
+    );
+    sqlx::query_scalar::<_, String>(&sql)
+        .bind(workspace)
+        .bind(limit as i64)
+        .bind(filter)
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)
+}
+
+/// Escape `LIKE` wildcards so a search word matches literally.
+fn like_pattern(token: &str) -> String {
+    let mut pattern = String::from("%");
+    for character in token.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            pattern.push('\\');
+        }
+        pattern.push(character);
     }
+    pattern.push('%');
+    pattern
+}
 
-    let entity_rows = sqlx::query(
-        "select name, document_id, entity_type, description, source_ids, file_path,
-                valid_from, valid_to
-         from rustrag_graph_occurrence
-         where workspace = $1 and name = any($2)
-         order by ord",
-    )
-    .bind(workspace)
-    .bind(&names)
-    .fetch_all(pool)
-    .await
-    .map_err(db_error)?;
-    let relation_rows = sqlx::query(
-        "select src, tgt, document_id, description, keywords, weight, source_ids,
-                file_path, valid_from, valid_to
-         from rustrag_graph_relation
-         where workspace = $1 and (src = any($2) or tgt = any($2))
-         order by ord
+/// Entity names in force on `as_of` that contain a word of the normalized
+/// `query`, ranked like the in-memory search: the exact name, then names with
+/// every word, then names with some, each group in byte order.
+///
+/// With `pg_trgm` the words are looked up in a trigram index of the folded
+/// names; the words are joined with `or` so that the index can serve each.
+async fn search_names(
+    pool: &PgPool,
+    workspace: &str,
+    query: &str,
+    tokens: &[String],
+    limit: usize,
+    as_of: Date,
+) -> Result<Vec<String>> {
+    if tokens.is_empty() {
+        return Ok(Vec::new());
+    }
+    let first = 4;
+    let date = first + tokens.len();
+    let any: Vec<String> = (0..tokens.len())
+        .map(|index| format!("{SEARCH_NAME} like ${}", first + index))
+        .collect();
+    let all: Vec<String> = (0..tokens.len())
+        .map(|index| format!("folded like ${}", first + index))
+        .collect();
+    let (filter_sql, filter) = window_filter(Some(as_of), date, "");
+    let sql = format!(
+        "select name
+         from (
+             select name,
+                    min(case when folded = $2 then 0 when {all} then 1 else 2 end) as rank
+             from (
+                 select name, {SEARCH_NAME} as folded
+                 from rustrag_graph_occurrence
+                 where workspace = $1 and ({any}) {filter_sql}
+             ) matches
+             group by name
+         ) ranked
+         order by rank, name collate \"C\"
          limit $3",
-    )
-    .bind(workspace)
-    .bind(&names)
-    .bind(max_edges as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(db_error)?;
+        all = all.join(" and "),
+        any = any.join(" or "),
+    );
+    let mut statement = sqlx::query_scalar::<_, String>(&sql)
+        .bind(workspace)
+        .bind(query)
+        .bind(limit as i64);
+    for token in tokens {
+        statement = statement.bind(like_pattern(token));
+    }
+    statement
+        .bind(filter)
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)
+}
 
-    let entities = entity_rows
-        .iter()
-        .map(entity_from_row)
-        .collect::<Result<Vec<_>>>()?;
-    let relations = relation_rows
-        .iter()
-        .map(relation_from_row)
-        .collect::<Result<Vec<_>>>()?;
-    Ok((entities, relations))
+/// Distinct entity names in force on `as_of`, in byte order.
+async fn labels(pool: &PgPool, workspace: &str, as_of: Date) -> Result<Vec<String>> {
+    let (filter_sql, filter) = window_filter(Some(as_of), 2, "");
+    let sql = format!(
+        "select name
+         from (select distinct name from rustrag_graph_occurrence
+               where workspace = $1 {filter_sql}) names
+         order by name collate \"C\""
+    );
+    sqlx::query_scalar::<_, String>(&sql)
+        .bind(workspace)
+        .bind(filter)
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)
 }
 
 async fn save(
@@ -735,20 +909,14 @@ async fn save(
     }
     let names = graph_keys::collect_names(entities, relations);
     let mut tx = pool.begin().await.map_err(db_error)?;
-    delete_keys(
-        &mut tx,
-        workspace,
-        "rustrag_graph_occurrence",
-        &entity_plan.deletes,
-    )
-    .await?;
-    delete_keys(
-        &mut tx,
-        workspace,
-        "rustrag_graph_relation",
-        &relation_plan.deletes,
-    )
-    .await?;
+    lock_degrees(&mut tx, workspace).await?;
+    let mut released = delete_occurrence_keys(&mut tx, workspace, &entity_plan.deletes).await?;
+    let mut touched = delete_relation_keys(&mut tx, workspace, &relation_plan.deletes).await?;
+    released.extend(touched.iter().cloned());
+    for &ord in &relation_plan.creates {
+        touched.insert(relations[ord].src.clone());
+        touched.insert(relations[ord].tgt.clone());
+    }
     insert_names(&mut tx, workspace, &names).await?;
     insert_entities(
         &mut tx,
@@ -780,19 +948,30 @@ async fn save(
         &relation_plan.moves,
     )
     .await?;
-    sqlx::query(
-        "delete from rustrag_graph_entity as e
-         where e.workspace = $1
-           and not exists (select 1 from rustrag_graph_occurrence o
-                           where o.workspace = e.workspace and o.name = e.name)
-           and not exists (select 1 from rustrag_graph_relation r
-                           where r.workspace = e.workspace
-                             and (r.src = e.name or r.tgt = e.name))",
-    )
-    .bind(workspace)
-    .execute(&mut *tx)
-    .await
-    .map_err(db_error)?;
+    let touched: Vec<String> = touched.into_iter().collect();
+    refresh_degrees(&mut tx, workspace, &touched).await?;
+    // Only a name whose rows this save deleted can be left without any; the
+    // candidates drive the lookups, so the cost does not depend on the size
+    // of the graph or on its statistics (an anti-join over every name was
+    // planned as a nested loop over all edges on a freshly written graph).
+    let released: Vec<String> = released.into_iter().collect();
+    for chunk in released.chunks(BATCH) {
+        sqlx::query(
+            "delete from rustrag_graph_entity as e
+             where e.workspace = $1 and e.name = any($2)
+               and not exists (select 1 from rustrag_graph_occurrence o
+                               where o.workspace = $1 and o.name = e.name)
+               and not exists (select 1 from rustrag_graph_relation r
+                               where r.workspace = $1 and r.src = e.name)
+               and not exists (select 1 from rustrag_graph_relation r
+                               where r.workspace = $1 and r.tgt = e.name)",
+        )
+        .bind(workspace)
+        .bind(chunk.to_vec())
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    }
     tx.commit().await.map_err(db_error)
 }
 
@@ -802,6 +981,7 @@ async fn delete(pool: &PgPool, workspace: &str) -> Result<()> {
         "rustrag_graph_occurrence",
         "rustrag_graph_relation",
         "rustrag_graph_entity",
+        "rustrag_graph_degree",
     ] {
         let statement = format!("delete from {table} where workspace = $1");
         sqlx::query(&statement)
@@ -833,22 +1013,51 @@ async fn read_state(
     Ok(out)
 }
 
-async fn delete_keys(
+/// Delete entity occurrences by key and return their names.
+async fn delete_occurrence_keys(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
-    table: &str,
     keys: &[String],
-) -> Result<()> {
+) -> Result<std::collections::HashSet<String>> {
+    let mut names = std::collections::HashSet::new();
     for chunk in keys.chunks(BATCH) {
-        let statement = format!("delete from {table} where workspace = $1 and key = any($2)");
-        sqlx::query(&statement)
-            .bind(workspace)
-            .bind(chunk.to_vec())
-            .execute(&mut **tx)
-            .await
-            .map_err(db_error)?;
+        let deleted: Vec<String> = sqlx::query_scalar(
+            "delete from rustrag_graph_occurrence where workspace = $1 and key = any($2)
+             returning name",
+        )
+        .bind(workspace)
+        .bind(chunk.to_vec())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        names.extend(deleted);
     }
-    Ok(())
+    Ok(names)
+}
+
+/// Delete relations by key and return the names at their ends.
+async fn delete_relation_keys(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    keys: &[String],
+) -> Result<std::collections::HashSet<String>> {
+    let mut ends = std::collections::HashSet::new();
+    for chunk in keys.chunks(BATCH) {
+        let rows = sqlx::query(
+            "delete from rustrag_graph_relation where workspace = $1 and key = any($2)
+             returning src, tgt",
+        )
+        .bind(workspace)
+        .bind(chunk.to_vec())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(db_error)?;
+        for row in rows {
+            ends.insert(row.try_get("src").map_err(db_error)?);
+            ends.insert(row.try_get("tgt").map_err(db_error)?);
+        }
+    }
+    Ok(ends)
 }
 
 async fn insert_names(
@@ -1311,6 +1520,195 @@ mod tests {
             assert_eq!(degree("hub"), Some(301));
             assert_eq!(degree("leaf000"), Some(4));
             assert_eq!(degree("leaf299"), Some(1));
+
+            delete(&pool, &workspace).await.unwrap();
+        });
+    }
+
+    fn live_pool() -> Option<(tokio::runtime::Runtime, String)> {
+        let Ok(url) = std::env::var("RUSTRAG_TEST_PG_URL") else {
+            eprintln!("skipping: set RUSTRAG_TEST_PG_URL to a PostgreSQL URL");
+            return None;
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        Some((runtime, url))
+    }
+
+    fn edge(src: &str, tgt: &str, document: &str) -> StoredRelation {
+        StoredRelation {
+            src: src.into(),
+            tgt: tgt.into(),
+            document_id: Some(document.into()),
+            ..StoredRelation::default()
+        }
+    }
+
+    fn named(name: &str) -> StoredEntity {
+        StoredEntity {
+            name: name.into(),
+            document_id: Some("d0".into()),
+            ..StoredEntity::default()
+        }
+    }
+
+    /// The degree table follows every save, fills itself for a workspace
+    /// written before it existed, and serves the overview and the search.
+    #[test]
+    fn degrees_follow_saves_and_names_are_searched() {
+        let Some((runtime, url)) = live_pool() else {
+            return;
+        };
+        runtime.block_on(async {
+            let pool = connect(&url).await.unwrap();
+            ensure_schema(&pool).await.unwrap();
+            let workspace = format!("degree-test-{}", std::process::id());
+            let _ = delete(&pool, &workspace).await;
+            let day = Date::parse("2024-01-01").unwrap();
+            let degree = |pool: PgPool, workspace: String| async move {
+                let rows: Vec<(String, i64)> = sqlx::query_as(
+                    "select name, degree from rustrag_graph_degree where workspace = $1
+                     order by name",
+                )
+                .bind(workspace)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                rows
+            };
+
+            let mut ended = named("Ёлка_старая");
+            ended.window.valid_to = Some(Date::parse("2020-01-01").unwrap());
+            let entities = vec![
+                named("Сталь 20 листовая"),
+                named("20 листовая"),
+                named("листовая"),
+                named("прокат 20"),
+                named("100%_мера"),
+                named("hub"),
+                ended,
+            ];
+            let mut relations = vec![
+                edge("hub", "a", "d0"),
+                edge("a", "hub", "d1"),
+                edge("hub", "b", "d0"),
+                edge("hub", "hub", "d0"),
+                edge("a", "b", "d0"),
+            ];
+            save(&pool, &workspace, &entities, &relations)
+                .await
+                .unwrap();
+            let expected = |pairs: &[(&str, i64)]| -> Vec<(String, i64)> {
+                pairs
+                    .iter()
+                    .map(|(name, degree)| (name.to_string(), *degree))
+                    .collect()
+            };
+            assert_eq!(
+                degree(pool.clone(), workspace.clone()).await,
+                expected(&[("a", 2), ("b", 2), ("hub", 3)])
+            );
+
+            // A save that removes edges recounts only their ends.
+            relations.retain(|relation| relation.tgt != "b");
+            relations.push(edge("c", "a", "d2"));
+            save(&pool, &workspace, &entities, &relations)
+                .await
+                .unwrap();
+            assert_eq!(
+                degree(pool.clone(), workspace.clone()).await,
+                expected(&[("a", 2), ("c", 1), ("hub", 2)])
+            );
+            // `b` lost its last edge and has no occurrence.
+            let canonical: Vec<String> = sqlx::query_scalar(
+                "select name from rustrag_graph_entity where workspace = $1 and name in ('a', 'b')",
+            )
+            .bind(&workspace)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(canonical, ["a"]);
+
+            // A workspace saved by an older release has no degree rows.
+            sqlx::query("delete from rustrag_graph_degree where workspace = $1")
+                .bind(&workspace)
+                .execute(&pool)
+                .await
+                .unwrap();
+            ensure_degrees(&pool, &workspace).await.unwrap();
+            assert_eq!(
+                degree(pool.clone(), workspace.clone()).await,
+                expected(&[("a", 2), ("c", 1), ("hub", 2)])
+            );
+
+            // Only names with an occurrence in force are listed.
+            assert_eq!(top_names(&pool, &workspace, 5, day).await.unwrap(), ["hub"]);
+
+            let search = |query: &str| {
+                let query = crate::store::graph_names::normalize(query);
+                let tokens = crate::store::graph_names::search_tokens(&query);
+                let pool = pool.clone();
+                let workspace = workspace.clone();
+                async move {
+                    search_names(&pool, &workspace, &query, &tokens, 10, day)
+                        .await
+                        .unwrap()
+                }
+            };
+            assert_eq!(
+                search("20 листовая").await,
+                ["20 листовая", "Сталь 20 листовая", "листовая", "прокат 20"]
+            );
+            // Latin look-alikes fold; LIKE wildcards are literal.
+            assert_eq!(search("ПPOKAT").await, ["прокат 20"]);
+            assert_eq!(search("100%_").await, ["100%_мера"]);
+            // Unescaped, `%0%%` would also match every name with a `0`.
+            assert_eq!(search("0%").await, ["100%_мера"]);
+            assert!(search("ёлка").await.is_empty());
+
+            let names = labels(&pool, &workspace, day).await.unwrap();
+            let mut sorted = names.clone();
+            sorted.sort();
+            assert_eq!(names, sorted);
+            assert_eq!(names.len(), 6);
+
+            delete(&pool, &workspace).await.unwrap();
+            assert!(degree(pool.clone(), workspace.clone()).await.is_empty());
+        });
+    }
+
+    /// A hub with 100k edges: the overview root and one hop stay bounded.
+    #[test]
+    fn hub_overview_is_bounded() {
+        let Some((runtime, url)) = live_pool() else {
+            return;
+        };
+        runtime.block_on(async {
+            let pool = connect(&url).await.unwrap();
+            ensure_schema(&pool).await.unwrap();
+            let workspace = format!("hub-view-test-{}", std::process::id());
+            let _ = delete(&pool, &workspace).await;
+            let relations: Vec<StoredRelation> = (0..100_000)
+                .map(|index| edge("hub", &format!("leaf{index}"), "d0"))
+                .collect();
+            save(&pool, &workspace, &[named("hub")], &relations)
+                .await
+                .unwrap();
+            let day = Date::parse("2024-01-01").unwrap();
+
+            let started = std::time::Instant::now();
+            assert_eq!(top_names(&pool, &workspace, 1, day).await.unwrap(), ["hub"]);
+            let root = started.elapsed();
+            let started = std::time::Instant::now();
+            let hop = load_incident(&pool, &workspace, &["hub".to_string()], Some(day))
+                .await
+                .unwrap();
+            let incident = started.elapsed();
+            eprintln!("top_names {root:?}, load_incident {incident:?}");
+            assert_eq!(hop.len(), INCIDENT_BUDGET);
+            assert!(root < std::time::Duration::from_secs(1), "{root:?}");
 
             delete(&pool, &workspace).await.unwrap();
         });

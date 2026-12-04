@@ -20,6 +20,7 @@ pub mod delete;
 pub mod file;
 mod graph;
 mod graph_keys;
+mod graph_names;
 pub mod ingest;
 pub mod maintenance;
 mod neo4j;
@@ -55,4 +56,4 @@ pub use records::{
 };
 pub use registry::{validate_name, WorkspaceRegistry, WorkspaceSummary};
 pub use snapshot::{relation_id, visible_chunk_ids, Snapshot};
-pub use workspace::{StoredHit, Workspace, WorkspaceInfo};
+pub use workspace::{GraphSlice, StoredHit, Workspace, WorkspaceInfo};

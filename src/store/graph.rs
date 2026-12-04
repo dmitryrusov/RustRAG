@@ -7,6 +7,7 @@
 
 use crate::edition::Date;
 use crate::error::Result;
+use crate::store::graph_names;
 use crate::store::neo4j::{GraphStoreConfig, GraphStoreKind, Neo4jStore};
 use crate::store::postgres_graph::{PgGraphStore, RankedIncident};
 use crate::store::records::{StoredEntity, StoredRelation};
@@ -226,45 +227,52 @@ impl GraphStore {
         }
     }
 
-    /// Best-connected entities and their incident edges.
+    /// Rows in force on `as_of` (or all of them), for the engines without a
+    /// keyed read.
+    fn load_on(&self, as_of: Option<Date>) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
+        match as_of {
+            Some(date) => self.load_visible(date),
+            None => self.load(),
+        }
+    }
+
+    /// Entity names in force on `as_of`, best connected first.
     ///
-    /// PostgreSQL answers with a bounded SQL query. Neo4j support is kept: for
-    /// it the rows are loaded and ranked in memory, because the legacy backend
-    /// has no degree index. This deployment uses PostgreSQL, so that path is
-    /// never taken here.
-    pub(super) fn top_graph(
-        &self,
-        max_nodes: usize,
-        max_edges: usize,
-    ) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
+    /// PostgreSQL reads the degree table it keeps up to date on every save.
+    /// Neo4j has no degree index: its rows are loaded and ranked in memory.
+    pub(super) fn top_names(&self, limit: usize, as_of: Date) -> Result<Vec<String>> {
         match self {
-            Self::Postgres(store) => store.top_graph(max_nodes, max_edges),
-            Self::Neo4j(store) => {
-                let (entities, relations) = store.load()?;
-                let mut degree: std::collections::HashMap<String, usize> =
-                    std::collections::HashMap::new();
-                for relation in &relations {
-                    *degree.entry(relation.src.clone()).or_insert(0) += 1;
-                    *degree.entry(relation.tgt.clone()).or_insert(0) += 1;
-                }
-                let mut names: Vec<(String, usize)> = degree.into_iter().collect();
-                names
-                    .sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
-                names.truncate(max_nodes);
-                let wanted: std::collections::HashSet<String> =
-                    names.into_iter().map(|(name, _)| name).collect();
-                let entities = entities
-                    .into_iter()
-                    .filter(|entity| wanted.contains(&entity.name))
-                    .collect();
-                let relations = relations
-                    .into_iter()
-                    .filter(|relation| {
-                        wanted.contains(&relation.src) || wanted.contains(&relation.tgt)
-                    })
-                    .take(max_edges)
-                    .collect();
-                Ok((entities, relations))
+            Self::Postgres(store) => store.top_names(limit, as_of),
+            Self::Neo4j(_) => {
+                let (entities, relations) = self.load_on(Some(as_of))?;
+                Ok(graph_names::popular(&entities, &relations, as_of, limit))
+            }
+        }
+    }
+
+    /// Entity names in force on `as_of` matching a WebUI search.
+    pub(super) fn search_names(
+        &self,
+        query: &str,
+        limit: usize,
+        as_of: Date,
+    ) -> Result<Vec<String>> {
+        match self {
+            Self::Postgres(store) => store.search_names(query, limit, as_of),
+            Self::Neo4j(_) => {
+                let (entities, _) = self.load_on(Some(as_of))?;
+                Ok(graph_names::search(&entities, as_of, query, limit))
+            }
+        }
+    }
+
+    /// Distinct entity names in force on `as_of`, in byte order.
+    pub(super) fn labels(&self, as_of: Date) -> Result<Vec<String>> {
+        match self {
+            Self::Postgres(store) => store.labels(as_of),
+            Self::Neo4j(_) => {
+                let (entities, _) = self.load_on(Some(as_of))?;
+                Ok(graph_names::labels(&entities, as_of))
             }
         }
     }

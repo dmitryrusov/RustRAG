@@ -217,6 +217,33 @@ All notable changes to RustRAG are documented here.
 - A save that would delete every Qdrant point while the workspace still has
   chunks or entities is refused.
 
+### Graph page
+
+- The overview of a PostgreSQL graph no longer groups every edge on each
+  request (389 ms on the current GOST graph, growing with the corpus): the
+  degrees are kept in `rustrag_graph_degree`, updated by every save for the
+  names whose edges changed and filled once for an existing workspace. The
+  overview starts at the best-connected entity in force today.
+- Each hop of the graph view reads only the edges of the nodes it reached
+  last, in force today; the next hop used to rescan every edge read so far.
+  The view reports `is_truncated` when it stops at the node limit.
+- An entity shown on the graph page merges only its rows in force today: the
+  rows of an ended edition widened its window and could supply its
+  description.
+- `/graphs` and `/graph/label/*` run on the blocking pool instead of an
+  async worker.
+- On a query-only server (`--vector-ann`) `/graph/label/list`, `popular`,
+  `search` and `/graph/entity/exists` answered with an empty list: they read
+  the in-memory graph, which such a server does not load. They now query the
+  graph store. The search uses a `pg_trgm` index when the extension can be
+  installed. Popular labels rank by distinct neighbours, and the label list
+  no longer repeats a name once per document.
+- Merging the rows of one entity or pair checks source ids with a set; a hub
+  mentioned by thousands of chunks was merged in quadratic time.
+- A graph save removes orphan names by looking up only the names whose rows it
+  deleted. The old statement checked every name and, on a freshly written
+  graph without statistics, ran as a nested loop over all edges.
+
 ### Pipeline
 
 - A cancel affects only the documents queued before it. It used to set a flag
