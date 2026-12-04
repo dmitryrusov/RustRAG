@@ -4,6 +4,16 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Deployment
+
+- The OpenAI bridge requires `BRIDGE_API_KEY` and refuses to start without it.
+  `/v1/models` requires the key; the key is compared in constant time; the body is
+  limited to `MAX_BODY_BYTES` (1 MiB).
+- Compose publishes the RustRAG, bridge, reindex and graph ports on `127.0.0.1`
+  only. Qdrant is pinned to `v1.20.2`.
+- The Dockerfile fails when `RUSTRAG_DEB_SHA256` is empty; the checksum is always
+  verified.
+
 ### Editions
 
 - Editions added out of order no longer overlap. `close_editions` closes an

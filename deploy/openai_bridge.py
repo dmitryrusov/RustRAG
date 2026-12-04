@@ -19,7 +19,8 @@ Configuration (environment):
     RUSTRAG_URL                  default http://rustrag:8080
     RUSTRAG_WORKSPACE            default workspace (gost)
     BRIDGE_MODEL                 model id advertised by /v1/models (rustrag)
-    BRIDGE_API_KEY               optional bearer token; empty = open
+    BRIDGE_API_KEY               required bearer token; the bridge refuses to start without it
+    MAX_BODY_BYTES               request body limit (1 MiB)
     DEFAULT_MODE                 retrieval mode (mix)
     DEFAULT_TOP_K                8
     DEFAULT_CHUNK_TOP_K          8
@@ -37,6 +38,7 @@ The workspace can be selected per request by:
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import sys
@@ -51,6 +53,7 @@ DEFAULT_WORKSPACE = os.environ.get("RUSTRAG_WORKSPACE", "gost")
 BRIDGE_MODEL = os.environ.get("BRIDGE_MODEL", "rustrag")
 BRIDGE_API_KEY = os.environ.get("BRIDGE_API_KEY", "")
 UPSTREAM_TIMEOUT = float(os.environ.get("UPSTREAM_TIMEOUT", "600"))
+MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(1024 * 1024)))
 
 DEFAULT_QUERY = {
     "mode": os.environ.get("DEFAULT_MODE", "mix"),
@@ -177,17 +180,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 
     def _authorized(self) -> bool:
-        if not BRIDGE_API_KEY:
-            return True
         value = self.headers.get("Authorization", "")
         if value.startswith("Bearer "):
             value = value[7:]
         if not value:
             value = self.headers.get("api-key", "")
-        return value == BRIDGE_API_KEY
+        return hmac.compare_digest(value.encode("utf-8"), BRIDGE_API_KEY.encode("utf-8"))
 
     def _body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= length <= MAX_BODY_BYTES:
+            # The body is not read, so the connection cannot be reused.
+            self.close_connection = True
+            raise ValueError(f"Content-Length must be between 0 and {MAX_BODY_BYTES} bytes")
         raw = self.rfile.read(length) if length else b"{}"
         return json.loads(raw.decode("utf-8") or "{}")
 
@@ -218,6 +223,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {"status": "ok", "rustrag": upstream.get("status"), "workspace": DEFAULT_WORKSPACE})
             except Exception as error:  # noqa: BLE001
                 self._json(503, {"status": "degraded", "error": str(error)})
+            return
+        if not self._authorized():
+            self._json(401, openai_error("invalid API key", 401, "invalid_request_error"))
             return
         if path == "/v1/models":
             items = [
@@ -452,6 +460,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    if not BRIDGE_API_KEY:
+        raise SystemExit("BRIDGE_API_KEY is required: the bridge does not serve without a key")
     port = int(os.environ.get("PORT", "8080"))
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print(

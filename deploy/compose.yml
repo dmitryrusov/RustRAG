@@ -25,7 +25,7 @@ services:
   # его данные не переносятся. Полный корпус индексируется заново.
   # Для очистки: docker compose down -v (удалит qdrant-data, pg-data).
   qdrant:
-    image: qdrant/qdrant:latest
+    image: qdrant/qdrant:v1.20.2
     container_name: rustrag-qdrant
     restart: unless-stopped
     ports:
@@ -135,12 +135,11 @@ services:
       dockerfile: deploy/Dockerfile
       args:
         RUSTRAG_VERSION: "0.65.0"
-        RUSTRAG_DEB_SHA256: ${RUSTRAG_DEB_SHA256:-}
     image: rustrag:0.65.0
     container_name: rustrag
     restart: unless-stopped
     ports:
-      - "18080:8080"
+      - "127.0.0.1:18080:8080"
     depends_on:
       qdrant:
         condition: service_healthy
@@ -223,7 +222,7 @@ services:
     volumes:
       - ./openai_bridge.py:/app/openai_bridge.py:ro
     ports:
-      - "18083:8080"
+      - "127.0.0.1:18083:8080"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"]
       interval: 15s
@@ -245,7 +244,7 @@ services:
     container_name: rustrag-reindex
     restart: unless-stopped
     ports:
-      - "18084:8080"
+      - "127.0.0.1:18084:8080"
     depends_on:
       qdrant:
         condition: service_healthy
@@ -299,7 +298,7 @@ services:
     container_name: rustrag-graph
     restart: unless-stopped
     ports:
-      - "18086:8080"
+      - "127.0.0.1:18086:8080"
     depends_on:
       qdrant:
         condition: service_healthy

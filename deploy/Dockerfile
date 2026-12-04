@@ -15,11 +15,8 @@ ARG RUSTRAG_DEB_URL=https://github.com/dmitryrusov/RustRAG/releases/download/v${
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && curl -fsSL -o /tmp/rustrag.deb "${RUSTRAG_DEB_URL}" \
-    && if [ -n "${RUSTRAG_DEB_SHA256}" ]; then \
-         echo "${RUSTRAG_DEB_SHA256}  /tmp/rustrag.deb" | sha256sum -c -; \
-       else \
-         echo "warning: RUSTRAG_DEB_SHA256 is empty, release checksum not verified" >&2; \
-       fi \
+    && test -n "${RUSTRAG_DEB_SHA256}" || { echo "RUSTRAG_DEB_SHA256 is required" >&2; exit 1; } \
+    && echo "${RUSTRAG_DEB_SHA256}  /tmp/rustrag.deb" | sha256sum -c - \
     && apt-get install -y --no-install-recommends /tmp/rustrag.deb \
     && rm -f /tmp/rustrag.deb \
     && rm -rf /var/lib/apt/lists/* \
