@@ -15,6 +15,13 @@ All notable changes to RustRAG are documented here.
   code 137 after the grace period.
 - A document status created for a failure no longer loses its error message.
 
+### Build
+
+- `[profile.fast]` (no LTO, 16 codegen units) and `--build-arg PROFILE=fast` for
+  `deploy/Dockerfile.reindex`: an image of the current source builds in about two
+  minutes instead of six. The default stays `release` (fat LTO). The `dev` profile
+  keeps line tables only, which shortens the test build.
+
 ### Deployment
 
 - The llama.cpp context in the compose file is 32768 tokens (8192 per slot,

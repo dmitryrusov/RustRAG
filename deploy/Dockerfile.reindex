@@ -6,14 +6,18 @@
 # service still runs the published release image.
 FROM rust:bookworm AS build
 
+# release: fat LTO, for the image that indexes the corpus. fast: no LTO, a build in
+# about a minute, for trying the current source.
+ARG PROFILE=release
+
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY src ./src
 COPY data ./data
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked \
-    && cp target/release/rustrag /tmp/rustrag
+    cargo build --profile "$PROFILE" --locked \
+    && cp "target/$PROFILE/rustrag" /tmp/rustrag
 
 FROM debian:bookworm-slim
 
