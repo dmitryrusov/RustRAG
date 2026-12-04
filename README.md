@@ -770,9 +770,7 @@ implementation, not a line-by-line port of the Python server.
 - Community detection, GraphRAG-style community reports and LightRAG's evaluation suite are
   not implemented.
 - The file backend assumes a single writer. PostgreSQL is the shared-storage option. A server
-  that only reads (
-ustrag --vector-ann) notices a save by 
-ustrag-reindex within two seconds
+  that only reads (`rustrag --vector-ann`) notices a save by `rustrag-reindex` within two seconds
   and reloads the workspace; it refuses its own write requests with 409.
 - Python plugins and custom LightRAG storage adapters cannot be loaded into the Rust binary.
 
