@@ -185,6 +185,111 @@ fn identical_chunk_is_stored_once_and_keeps_the_union_window() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Add one open edition per year of the same work, in the given order.
+fn add_editions(workspace: &mut Workspace, years: &[&str]) {
+    for year in years {
+        let edition = window(Some(&format!("{year}-01-01")), None);
+        let chunk_id = format!("c{year}");
+        let entity = StoredEntity {
+            name: "должник".into(),
+            entity_type: "Person".into(),
+            description: format!("редакция {year}"),
+            source_ids: vec![chunk_id.clone()],
+            file_path: "docs/legal.md".into(),
+            ..Default::default()
+        };
+        workspace
+            .add_document(
+                document(&format!("doc-{chunk_id}"), edition),
+                vec![chunk(
+                    &chunk_id,
+                    &format!("Редакция статьи {year} года."),
+                    &["редакция"],
+                    &[],
+                    edition,
+                )],
+                vec![entity],
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap();
+    }
+}
+
+fn visible(workspace: &Workspace, on: &str) -> Vec<String> {
+    let mut ids: Vec<String> = workspace
+        .search_bm25(&analysis(&["редакция"]), 10, date(on))
+        .into_iter()
+        .map(|hit| hit.chunk.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn editions_added_out_of_order_do_not_overlap() {
+    let root = temp_workspace("out-of-order");
+    let mut workspace = Workspace::create(&root).unwrap();
+    add_editions(&mut workspace, &["2010", "2020", "2015"]);
+
+    assert_eq!(visible(&workspace, "2012-06-01"), ["c2010"]);
+    assert_eq!(visible(&workspace, "2016-06-01"), ["c2015"]);
+    assert_eq!(visible(&workspace, "2021-06-01"), ["c2020"]);
+    let end_of = |workspace: &Workspace, id: &str| {
+        workspace
+            .documents()
+            .iter()
+            .find(|document| document.id == id)
+            .unwrap()
+            .window
+            .valid_to
+    };
+    assert_eq!(end_of(&workspace, "doc-c2010"), Some(date("2015-01-01")));
+    assert_eq!(end_of(&workspace, "doc-c2015"), Some(date("2020-01-01")));
+    assert_eq!(end_of(&workspace, "doc-c2020"), None);
+    // Graph records of the document follow its window.
+    let entity_2010 = workspace
+        .entities()
+        .iter()
+        .find(|entity| entity.document_id.as_deref() == Some("doc-c2010"))
+        .unwrap();
+    assert_eq!(entity_2010.window.valid_to, Some(date("2015-01-01")));
+
+    // Deleting the edition in between reopens the earlier one up to the next.
+    workspace.remove_documents(&["doc-c2015".into()]).unwrap();
+    assert_eq!(visible(&workspace, "2016-06-01"), ["c2010"]);
+    assert_eq!(end_of(&workspace, "doc-c2010"), Some(date("2020-01-01")));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_declared_end_is_kept_when_an_earlier_edition_arrives() {
+    let root = temp_workspace("declared");
+    let mut workspace = Workspace::create(&root).unwrap();
+    let declared = window(Some("2010-01-01"), Some("2018-01-01"));
+    workspace
+        .add_document(
+            document("doc-c2010", declared),
+            vec![chunk(
+                "c2010",
+                "Редакция статьи с концом.",
+                &["редакция"],
+                &[],
+                declared,
+            )],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    add_editions(&mut workspace, &["2005", "2015"]);
+    // The declared end wins over the later start; the earlier edition closes
+    // at the nearest later start.
+    assert_eq!(visible(&workspace, "2016-06-01"), ["c2010", "c2015"]);
+    assert_eq!(visible(&workspace, "2007-06-01"), ["c2005"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[test]
 fn snapshot_retrieval_respects_edition_windows() {
     let root = temp_workspace("snapshot");

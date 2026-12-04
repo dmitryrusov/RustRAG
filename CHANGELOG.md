@@ -4,6 +4,17 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Editions
+
+- Editions added out of order no longer overlap. `close_editions` closes an
+  edition at the nearest later start of its work and moves back an end it set
+  earlier: adding 2010, 2020 and then 2015 leaves 2010 valid until 2015, not
+  2020, so a query on 2016 sees only the 2015 edition. Chunks, entities and
+  relations of the document follow. A declared end (`declared_to`) is kept.
+- Editions with equal starts still do not close each other, but all of them now
+  close at the next later edition (`close_editions` and `resolve_windows`);
+  before, only the last one did and the others stayed visible forever.
+
 ### Retrieval (`--vector-ann`)
 
 - A hub entity no longer pulls its whole neighbourhood into a query.

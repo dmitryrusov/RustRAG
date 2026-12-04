@@ -940,6 +940,13 @@ impl Workspace {
     /// keep their union window: the text is identical, so closing it would make
     /// the current copy disappear with the superseded one.
     ///
+    /// Editions may arrive in any order. An edition is closed at the nearest
+    /// later start of its work, and an end set by an earlier call is moved
+    /// back when an edition in between arrives (2010, 2020, then 2015 leaves
+    /// 2010 open until 2015, not 2020). A declared end (`declared_to`) is kept
+    /// as is. Editions with equal starts are not ordered among themselves, but
+    /// all of them close at the next later start.
+    ///
     /// # Errors
     ///
     /// Propagates BM25 window updates.
@@ -953,19 +960,33 @@ impl Workspace {
         let mut changed: Vec<(String, Option<Date>)> = Vec::new();
         for indices in works.values_mut() {
             indices.sort_by_key(|&index| (self.documents[index].window.valid_from, index));
-            for pair in indices.windows(2) {
-                let (older, newer) = (pair[0], pair[1]);
-                if self.documents[older].window.valid_to.is_none() {
-                    if let Some(next) = self.documents[newer].window.valid_from {
-                        // Equal starts carry no ordering evidence; closing at
-                        // the same date would produce an empty window and hide
-                        // the edition entirely.
-                        if self.documents[older].window.valid_from != Some(next) {
-                            self.documents[older].window.valid_to = Some(next);
-                            changed.push((self.documents[older].id.clone(), Some(next)));
+            // Walk from the latest start back, so `next` is always the nearest
+            // start strictly after the current group.
+            let mut next: Option<Date> = None;
+            let mut end = indices.len();
+            while end > 0 {
+                let start = self.documents[indices[end - 1]].window.valid_from;
+                let mut begin = end - 1;
+                while begin > 0 && self.documents[indices[begin - 1]].window.valid_from == start {
+                    begin -= 1;
+                }
+                if let Some(next) = next {
+                    for &index in &indices[begin..end] {
+                        let document = &mut self.documents[index];
+                        // A window that is still open, or one closed by this
+                        // rule (no declared end), follows the nearest start.
+                        let derived =
+                            document.declared_to.is_none() || document.window.valid_to.is_none();
+                        if derived && document.window.valid_to.is_none_or(|to| next < to) {
+                            document.window.valid_to = Some(next);
+                            changed.push((document.id.clone(), Some(next)));
                         }
                     }
                 }
+                if start.is_some() {
+                    next = start;
+                }
+                end = begin;
             }
         }
         for (document_id, valid_to) in changed {

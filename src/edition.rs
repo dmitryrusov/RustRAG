@@ -342,6 +342,10 @@ fn parse_code_slug(value: &str) -> Result<String> {
 /// Editions are grouped by [`DocumentMeta::work`]; the order is the edition
 /// date, not the position in the input. Only `valid_to: None` is filled, so an
 /// explicitly declared end date always wins.
+///
+/// Equal starts carry no ordering evidence: such editions do not close each
+/// other (that would make one vanish), but all of them close at the next
+/// later start.
 pub fn resolve_windows(metas: &mut [DocumentMeta]) {
     let mut works: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, meta) in metas.iter().enumerate() {
@@ -351,16 +355,20 @@ pub fn resolve_windows(metas: &mut [DocumentMeta]) {
     }
     for indices in works.values_mut() {
         indices.sort_by_key(|&i| (metas[i].effective_from(), i));
-        for pair in indices.windows(2) {
-            let (older, newer) = (pair[0], pair[1]);
-            if metas[older].valid_to.is_none() {
-                if let Some(next) = metas[newer].effective_from() {
-                    // Equal starts mean there is no ordering evidence: closing
-                    // the window at its own start would make the edition vanish.
-                    if metas[older].effective_from() != Some(next) {
-                        metas[older].valid_to = Some(next);
-                    }
+        // Walk from the latest start back; `next` is the nearest start
+        // strictly after the current one.
+        let mut next: Option<Date> = None;
+        let mut seen: Option<Date> = None;
+        for &index in indices.iter().rev() {
+            let start = metas[index].effective_from();
+            if start != seen {
+                if seen.is_some() {
+                    next = seen;
                 }
+                seen = start;
+            }
+            if next.is_some() && metas[index].valid_to.is_none() {
+                metas[index].valid_to = next;
             }
         }
     }
@@ -571,6 +579,26 @@ mod tests {
             metas.iter().all(|meta| meta.valid_to.is_none()),
             "equal starts carry no ordering evidence, so neither window may close"
         );
+    }
+
+    #[test]
+    fn equal_starts_close_at_the_next_later_edition() {
+        let edition = |date: &str| DocumentMeta {
+            work: Some("w".into()),
+            edition: Some(Date::parse(date).unwrap()),
+            ..Default::default()
+        };
+        let mut metas = vec![
+            edition("2020-01-01"),
+            edition("2010-01-01"),
+            edition("2010-01-01"),
+            edition("2015-01-01"),
+        ];
+        resolve_windows(&mut metas);
+        assert_eq!(metas[0].valid_to, None);
+        assert_eq!(metas[1].valid_to, Some(Date::parse("2015-01-01").unwrap()));
+        assert_eq!(metas[2].valid_to, Some(Date::parse("2015-01-01").unwrap()));
+        assert_eq!(metas[3].valid_to, Some(Date::parse("2020-01-01").unwrap()));
     }
 
     #[test]
