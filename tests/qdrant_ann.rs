@@ -417,6 +417,11 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
             json!(16),
             "a beam wider than the limit"
         );
+        assert_eq!(
+            body["params"]["acorn"],
+            json!({ "enable": true }),
+            "a date-filtered search explores past excluded points"
+        );
         assert_eq!(body["vector"], json!([1.0, 0.0]));
         assert_eq!(body["with_payload"], json!(true));
         assert_eq!(

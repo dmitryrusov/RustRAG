@@ -30,6 +30,9 @@ use crate::store::records::{StoredEntity, StoredRelation};
 
 mod sql;
 
+/// Ranked incident relations and the node degrees of their ends.
+pub(super) type RankedIncident = (Vec<StoredRelation>, Vec<(String, usize)>);
+
 enum Command {
     Load(Sender<Result<(Vec<StoredEntity>, Vec<StoredRelation>)>>),
     LoadVisible(
@@ -50,6 +53,8 @@ enum Command {
         Option<Date>,
         Sender<Result<Vec<StoredRelation>>>,
     ),
+    /// Incident edges ranked like retrieval, with the degrees used.
+    LoadRanked(Vec<String>, Option<Date>, Sender<Result<RankedIncident>>),
     /// Distinct-neighbour counts (node degrees) of the named entities.
     LoadDegrees(
         Vec<String>,
@@ -148,6 +153,17 @@ impl PgGraphStore {
     ) -> Result<Vec<StoredRelation>> {
         let names = names.to_vec();
         self.ask(|reply| Command::LoadIncident(names, as_of, reply))
+    }
+
+    /// Read the best-ranked incident relations of `names` and the degrees of
+    /// `names` and their neighbours.
+    pub(super) fn load_ranked_incident(
+        &self,
+        names: &[String],
+        as_of: Option<Date>,
+    ) -> Result<RankedIncident> {
+        let names = names.to_vec();
+        self.ask(|reply| Command::LoadRanked(names, as_of, reply))
     }
 
     /// Read the relations between the listed endpoint pairs (either direction).

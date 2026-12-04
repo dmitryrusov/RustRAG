@@ -10,7 +10,7 @@ use crate::error::{Error, Result};
 use crate::store::graph_keys;
 use crate::store::records::{StoredEntity, StoredRelation, Window};
 
-use super::Command;
+use super::{Command, RankedIncident};
 
 /// Rows per statement. A document contributes thousands of records; keeping a
 /// statement to a few thousand rows bounds the parameter count and the memory.
@@ -65,10 +65,18 @@ const SCHEMA: &[&str] = &[
         valid_to text,
         primary key (workspace, key)
     )",
-    "create index if not exists rustrag_graph_relation_src
-        on rustrag_graph_relation (workspace, src)",
-    "create index if not exists rustrag_graph_relation_tgt
-        on rustrag_graph_relation (workspace, tgt)",
+    // The endpoint indexes cover the columns of the incident and degree reads,
+    // so a hub's thousands of edges are counted without heap fetches, and
+    // find a pair without scanning every edge of its source. They replace the
+    // plain `(workspace, src)` / `(workspace, tgt)` indexes.
+    "create index if not exists rustrag_graph_relation_src_tgt
+        on rustrag_graph_relation (workspace, src, tgt)
+        include (weight, ord, valid_from, valid_to)",
+    "create index if not exists rustrag_graph_relation_tgt_src
+        on rustrag_graph_relation (workspace, tgt, src)
+        include (weight, ord, valid_from, valid_to)",
+    "drop index if exists rustrag_graph_relation_src",
+    "drop index if exists rustrag_graph_relation_tgt",
     "create index if not exists rustrag_graph_relation_ord
         on rustrag_graph_relation (workspace, ord)",
 ];
@@ -123,6 +131,10 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
             Command::LoadPairs(pairs, as_of, reply) => {
                 let _ = reply.send(runtime.block_on(load_pairs(&pool, &workspace, &pairs, as_of)));
             }
+            Command::LoadRanked(names, as_of, reply) => {
+                let _ = reply
+                    .send(runtime.block_on(load_ranked_incident(&pool, &workspace, &names, as_of)));
+            }
             Command::LoadDegrees(names, as_of, reply) => {
                 let _ =
                     reply.send(runtime.block_on(load_degrees(&pool, &workspace, &names, as_of)));
@@ -157,6 +169,9 @@ fn reject(command: Command, message: &str) {
             let _ = reply.send(Err(error()));
         }
         Command::LoadPairs(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::LoadRanked(_, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::LoadDegrees(_, _, reply) => {
@@ -339,7 +354,8 @@ fn window_filter(as_of: Option<Date>, n: usize, alias: &str) -> (String, Option<
 /// Relations with at least one endpoint among `names`.
 ///
 /// Both `(workspace, src)` and `(workspace, tgt)` are indexed. The result is
-/// the one-hop neighbourhood used by the candidate-scoped ANN query.
+/// one hop of the bounded graph view; retrieval uses
+/// [`load_ranked_incident`] instead.
 ///
 /// The edges of one name are bounded, not the result as a whole: every name
 /// gets its heaviest edges (`weight desc`, then insertion order), and the share
@@ -392,6 +408,103 @@ async fn load_incident(
     rows.iter().map(relation_from_row).collect()
 }
 
+/// Incident edges of `names` ranked like the local branch of retrieval, and
+/// the node degrees that ranking used.
+///
+/// Retrieval orders the edges of its entities by edge degree (the degrees of
+/// both ends) and then by weight. For the edges of one name its own degree is
+/// the same, so the order is the degree of the other end, then the merged
+/// weight (the largest of the pair's rows), then insertion order. Every name
+/// keeps its best [`INCIDENT_BUDGET`] / `names.len()` pairs (at least
+/// [`INCIDENT_MIN_PER_NAME`]), so the top edges of the merged list are those of
+/// the full graph as long as the list is not longer than that share. All rows
+/// of a kept pair are returned, in insertion order, so the merged relation
+/// carries every document's description and source chunks.
+///
+/// The pairs and the degrees of their ends are read over the covering endpoint
+/// indexes; the degrees are returned for `names` and every neighbour.
+async fn load_ranked_incident(
+    pool: &PgPool,
+    workspace: &str,
+    names: &[String],
+    as_of: Option<Date>,
+) -> Result<RankedIncident> {
+    if names.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let per_name = (INCIDENT_BUDGET / names.len()).max(INCIDENT_MIN_PER_NAME);
+    let (filter_sql, filter) = window_filter(as_of, 3, "r.");
+    let side = |column: &str, other: &str| {
+        format!(
+            "select n.name, r.{other} as other, r.weight, r.ord
+             from unnest($2::text[]) as n(name)
+             join rustrag_graph_relation r on r.workspace = $1 and r.{column} = n.name
+             where true {filter_sql}"
+        )
+    };
+    let sql = format!(
+        "select name, other, max(weight) as weight, min(ord) as ord
+         from ({} union all {}) edges
+         group by name, other",
+        side("src", "tgt"),
+        side("tgt", "src"),
+    );
+    let mut query = sqlx::query(&sql).bind(workspace).bind(names);
+    if let Some(filter) = &filter {
+        query = query.bind(filter);
+    }
+    let rows = query.fetch_all(pool).await.map_err(db_error)?;
+    let mut pairs: std::collections::HashMap<String, Vec<(String, f64, i64)>> =
+        std::collections::HashMap::new();
+    for row in &rows {
+        let name: String = row.try_get("name").map_err(db_error)?;
+        pairs.entry(name).or_default().push((
+            row.try_get("other").map_err(db_error)?,
+            row.try_get("weight").map_err(db_error)?,
+            row.try_get("ord").map_err(db_error)?,
+        ));
+    }
+
+    let mut degree_names: Vec<String> = names.to_vec();
+    let mut seen: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
+    for edges in pairs.values() {
+        for (other, _, _) in edges {
+            if seen.insert(other.as_str()) {
+                degree_names.push(other.clone());
+            }
+        }
+    }
+    let degrees = load_degrees(pool, workspace, &degree_names, as_of).await?;
+    let degree: std::collections::HashMap<&str, usize> = degrees
+        .iter()
+        .map(|(name, degree)| (name.as_str(), *degree))
+        .collect();
+
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut kept_keys: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    for name in names {
+        let Some(edges) = pairs.get_mut(name) else {
+            continue;
+        };
+        edges.sort_by(|left, right| {
+            let left_degree = degree.get(left.0.as_str()).copied().unwrap_or(0);
+            let right_degree = degree.get(right.0.as_str()).copied().unwrap_or(0);
+            right_degree
+                .cmp(&left_degree)
+                .then_with(|| right.1.total_cmp(&left.1))
+                .then_with(|| left.2.cmp(&right.2))
+        });
+        for (other, _, _) in edges.iter().take(per_name) {
+            if kept_keys.insert(crate::retrieval::pair_key(name, other)) {
+                kept.push((name.clone(), other.clone()));
+            }
+        }
+    }
+    let relations = load_pairs(pool, workspace, &kept, as_of).await?;
+    Ok((relations, degrees))
+}
+
 /// Number of distinct neighbours of each of `names`: the node degree of the
 /// merged graph (relations of one pair count once, a self-loop counts once).
 ///
@@ -417,7 +530,9 @@ async fn load_degrees(
         )
     };
     let sql = format!(
-        "select name, count(distinct other) as degree
+        // Byte order is enough to count distinct names and is much cheaper
+        // than the database collation on Cyrillic text.
+        "select name, count(distinct other collate \"C\") as degree
          from ({} union all {}) edges
          group by name",
         side("src", "tgt"),
@@ -1067,6 +1182,17 @@ mod tests {
                 weight: 1.0,
                 ..StoredRelation::default()
             });
+            // The five lightest leaves are the best connected ones.
+            for leaf in 0..5 {
+                for extra in 0..3 {
+                    relations.push(StoredRelation {
+                        src: format!("extra{leaf}{extra}"),
+                        tgt: format!("leaf{leaf:03}"),
+                        document_id: Some("d0".into()),
+                        ..StoredRelation::default()
+                    });
+                }
+            }
             save(&pool, &workspace, &entities, &relations)
                 .await
                 .unwrap();
@@ -1145,6 +1271,46 @@ mod tests {
                 .unwrap();
             assert!(history.contains(&("hub".to_string(), 302)));
             assert!(history.contains(&("old".to_string(), 1)));
+
+            // Ranked like retrieval: the degree of the other end first (the
+            // self-loop, then the five connected leaves), then the weight.
+            let mut names: Vec<String> = vec!["hub".into()];
+            names.extend((0..700).map(|index| format!("ghost{index}")));
+            let (ranked, degrees) = load_ranked_incident(&pool, &workspace, &names, today)
+                .await
+                .unwrap();
+            let ends: Vec<String> = ranked
+                .iter()
+                .map(|edge| edge.tgt.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let mut expected: Vec<String> = vec!["hub".into()];
+            expected.extend((0..5).map(|leaf| format!("leaf{leaf:03}")));
+            expected.extend((290..300).map(|leaf| format!("leaf{leaf:03}")));
+            expected.sort();
+            assert_eq!(ends, expected);
+            // Every row of a kept pair, in insertion order.
+            assert_eq!(ranked.len(), 1 + 15 * 2);
+            assert!(ranked.windows(2).all(|pair| {
+                let position = |edge: &StoredRelation| {
+                    relations.iter().position(|row| {
+                        row.src == edge.src
+                            && row.tgt == edge.tgt
+                            && row.document_id == edge.document_id
+                    })
+                };
+                position(&pair[0]) < position(&pair[1])
+            }));
+            let degree = |name: &str| {
+                degrees
+                    .iter()
+                    .find(|(candidate, _)| candidate == name)
+                    .map(|(_, degree)| *degree)
+            };
+            assert_eq!(degree("hub"), Some(301));
+            assert_eq!(degree("leaf000"), Some(4));
+            assert_eq!(degree("leaf299"), Some(1));
 
             delete(&pool, &workspace).await.unwrap();
         });

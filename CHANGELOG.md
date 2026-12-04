@@ -77,15 +77,37 @@ All notable changes to RustRAG are documented here.
 - The candidate search asks Qdrant for `hnsw_ef` = twice the limit. With the
   default beam a kind-filtered search returned 33 of the exact top 64 entities
   for one gost query; with it 64 of 64, at the same latency.
+- The incident edges are read only for the `top_k` entities the local branch
+  selects among the candidates, ranked as that branch ranks them: by the degree
+  of the other end, then by the merged weight. Before, every candidate got its
+  heaviest edges by weight, and a hub's best-connected edges of low weight were
+  missing (on gost for 2008, 24 of the exact top 40 relations for one query).
+  Every row of a kept pair is read, so the merged relation has all its
+  documents' chunks. Entities are read for the candidates and the ends of
+  relation candidates, not for the far ends of every incident edge.
+- A date-filtered candidate search enables ACORN in Qdrant. The filtered HNSW
+  walk lost visible points behind excluded ones; a wider beam did not help.
+  On gost for 2008 the exact top 40 found among the candidates rose from 226 to
+  234 of 240 entities and from 210 to 239 of 240 chunks.
+- PostgreSQL: the endpoint indexes are `(workspace, src, tgt)` and
+  `(workspace, tgt, src)` with `weight`, `ord` and the window included; they
+  replace `(workspace, src)` and `(workspace, tgt)` and are built on the first
+  connection (seconds on gost, longer on a large graph; writes wait). Degrees
+  and pairs are read without heap fetches, and a pair no longer scans every
+  edge of its source. Distinct neighbours are counted in byte order.
+- On gost (10 queries × 3 dates against the exact path): top-40 relations
+  0.964 → 0.996, top-20 chunks 0.902 → 0.978, worst query 0.60 → 0.95 and
+  0.50 → 0.70; median ANN query 1.66 s → 0.80 s.
 - The Qdrant and Neo4j clients no longer keep idle connections. The client
   thread drives its runtime only inside a command, and Qdrant closes idle
   connections after about 5 seconds, so the first query after a pause failed
   with "error sending request".
 
-- A hub entity no longer pulls its whole neighbourhood into a query.
-  `load_incident` returns each candidate's heaviest edges (`weight desc`),
-  with a share of 10 000 edges divided over the candidates (at least 16 each),
-  instead of the 10 000 oldest edges of the whole list; `load_names` returns at
+- A hub entity no longer pulls its whole neighbourhood into a query. Each
+  entity gets a share of 10 000 edges divided over the entities (at least 16
+  each), instead of the 10 000 oldest edges of the whole list (ranked as
+  described above; `load_incident`, now used by the graph view only, keeps
+  the heaviest by weight); `load_names` returns at
   most 1000 occurrences per name. Node degrees of the slice come from the
   database (distinct neighbours, same date filter), so the ranking by degree
   matches the full graph instead of counting only the edges in the slice.

@@ -7,8 +7,8 @@ use crate::error::{Error, Result};
 use crate::pipeline::relation_vector_id;
 use crate::retrieval::graph::{pair_key, Chunk, Entity, MemoryGraph, Relation, VectorIndex};
 use crate::retrieval::{
-    retrieve, select_kg, select_related_chunks, vector_quota, ChunkPick, KgSelection,
-    RetrievalMode, RetrievalOptions, RetrievalQuery, RetrievalResult,
+    resolve_kg_search_queries, retrieve, select_kg, select_related_chunks, vector_quota, ChunkPick,
+    KgSelection, RetrievalMode, RetrievalOptions, RetrievalQuery, RetrievalResult,
 };
 use crate::store::qdrant::QdrantStore;
 use crate::store::records::{StoredChunk, StoredEntity, StoredRelation, VectorKind, VectorRecord};
@@ -77,10 +77,12 @@ impl Workspace {
     ///    every query vector (`low`, `high`, `query`) among the points whose
     ///    payload window contains the date; the exact date filter is applied
     ///    locally to the records.
-    /// 2. The graph rows are fetched **by key**: candidate entities and their
-    ///    incident edges, candidate relations by endpoint pair, and the
-    ///    entities at the ends of all of them. The vectors of the candidates
-    ///    are read by id.
+    /// 2. The vectors of the candidates are read by id and the graph rows are
+    ///    fetched **by key**: the candidate entities; the incident edges of
+    ///    the `top_k` entities the local branch selects among them, ranked by
+    ///    edge degree and weight as that branch ranks them; candidate
+    ///    relations by endpoint pair; and the entities at their ends, which
+    ///    the global branch selects.
     /// 3. The entity/relation selection of [`retrieve`] is run on that slice
     ///    to learn which entities and relations reach the answer. For them,
     ///    the KG-related chunks are attached: with [`ChunkPick::Vector`] the
@@ -95,8 +97,8 @@ impl Workspace {
     /// exact path's. The result is still approximate where the candidate set
     /// is: a vector or an edge that Qdrant and the one-hop fetch did not return
     /// cannot be selected. Node degrees are the stored graph's, not the
-    /// slice's. The edges of one entity are bounded by weight, so a hub's
-    /// lightest edges are not candidates.
+    /// slice's. The edges of one entity are bounded, so a hub's lowest-ranked
+    /// edges (and their chunks) are not candidates.
     ///
     /// # Errors
     ///
@@ -174,64 +176,69 @@ impl Workspace {
         let entity_names = by_ord(entity_names);
         let relation_ids = by_ord(relation_ids);
 
+        let mut wanted: HashSet<String> = chunk_ids.iter().cloned().collect();
+        wanted.extend(entity_names.iter().cloned());
+        wanted.extend(relation_ids.iter().cloned());
+        let records = if wanted.is_empty() {
+            Vec::new()
+        } else {
+            store.load_visible(&wanted)?
+        };
+
         let (entities, relations, degrees) = match self.graph.as_ref() {
             Some(graph) => {
-                let candidate_names: HashSet<&str> =
-                    entity_names.iter().map(String::as_str).collect();
-                let mut relations = graph.load_incident(&entity_names, Some(as_of))?;
-                // A relation candidate touching a candidate entity is already
-                // among the incident edges; the others are read by pair, so a
-                // relation found on its own reaches the global branch.
-                let pairs: Vec<(String, String)> = relation_ids
+                let mut entities = if entity_names.is_empty() {
+                    Vec::new()
+                } else {
+                    graph.load_names(&entity_names, Some(as_of))?
+                };
+                // Only the entities the local branch will select contribute
+                // incident edges, and they get the edges it ranks highest.
+                let local =
+                    local_entity_names(&records, &entities, as_of, threshold, options, query);
+                let (mut relations, degrees) = graph.load_ranked_incident(&local, Some(as_of))?;
+                // A relation candidate whose pair is not among those edges is
+                // read by pair, so it reaches the global branch complete.
+                let loaded: HashSet<(String, String)> = relations
+                    .iter()
+                    .map(|relation| pair_key(&relation.src, &relation.tgt))
+                    .collect();
+                let candidate_pairs: Vec<(String, String)> = relation_ids
                     .iter()
                     .flat_map(|id| relation_id_pairs(id))
-                    .filter(|(left, right)| {
-                        !candidate_names.contains(left.as_str())
-                            && !candidate_names.contains(right.as_str())
-                    })
+                    .collect();
+                let pairs: Vec<(String, String)> = candidate_pairs
+                    .iter()
+                    .filter(|(left, right)| !loaded.contains(&pair_key(left, right)))
+                    .cloned()
                     .collect();
                 if !pairs.is_empty() {
                     relations.extend(graph.load_pairs(&pairs, Some(as_of))?);
                 }
-                // Candidate entities first, then every edge endpoint.
-                let mut names: Vec<String> = entity_names.clone();
-                let mut seen: HashSet<String> = entity_names.iter().cloned().collect();
+                // Entities are selected as candidates (the local branch) or as
+                // the ends of relation candidates (the global branch); the far
+                // ends of incident edges are never read as entities.
+                let mut seen: HashSet<&str> = entity_names.iter().map(String::as_str).collect();
                 let mut endpoints: Vec<String> = Vec::new();
-                for relation in &relations {
-                    for name in [&relation.src, &relation.tgt] {
-                        if seen.insert(name.clone()) {
+                for (left, right) in &candidate_pairs {
+                    for name in [left, right] {
+                        if seen.insert(name.as_str()) {
                             endpoints.push(name.clone());
                         }
                     }
                 }
                 endpoints.sort();
-                names.extend(endpoints);
-                let entities = if names.is_empty() {
-                    Vec::new()
-                } else {
-                    graph.load_names(&names, Some(as_of))?
-                };
-                // The slice holds only some edges of a node, so its degree is
-                // read from the database; the selection ranks by degree.
-                let degrees = if names.is_empty() {
-                    Vec::new()
-                } else {
-                    graph.load_degrees(&names, Some(as_of))?
-                };
+                if !endpoints.is_empty() {
+                    entities.extend(graph.load_names(&endpoints, Some(as_of))?);
+                }
+                // The slice holds only some edges of a node; the degrees of the
+                // local entities and their neighbours, which the ranking uses,
+                // come from the database.
                 (entities, relations, degrees)
             }
             // A graph kept inside the record store was loaded with the
             // workspace; the candidate slice is the whole (small) graph.
             None => (self.entities.clone(), self.relations.clone(), Vec::new()),
-        };
-
-        let mut wanted: HashSet<String> = chunk_ids.iter().cloned().collect();
-        wanted.extend(entity_names.iter().cloned());
-        wanted.extend(relation_ids);
-        let records = if wanted.is_empty() {
-            Vec::new()
-        } else {
-            store.load_visible(&wanted)?
         };
 
         let mut chunks: Vec<StoredChunk> = Vec::with_capacity(chunk_ids.len());
@@ -616,6 +623,51 @@ impl Workspace {
 /// Stable storage id of a relation.
 pub fn relation_id(relation: &Relation) -> String {
     format!("{}→{}", relation.src, relation.tgt)
+}
+
+/// Names the local branch of [`select_kg`] will pick from the candidate slice.
+///
+/// The entity index is built exactly as [`build_snapshot`] builds it (the
+/// candidate vectors of visible entities, in record order) and queried with
+/// the vector and `top_k` of the local branch, so the names are the ones the
+/// selection on the finished snapshot returns.
+fn local_entity_names(
+    records: &[VectorRecord],
+    entities: &[StoredEntity],
+    as_of: Date,
+    threshold: f32,
+    options: &RetrievalOptions,
+    query: &RetrievalQuery,
+) -> Vec<String> {
+    if options.mode == RetrievalMode::Naive {
+        return Vec::new();
+    }
+    let (entity_query, _, uses_high, _) =
+        resolve_kg_search_queries(options.mode, &query.low_keywords, &query.high_keywords);
+    let vector = if uses_high {
+        query.high_vector.as_deref()
+    } else {
+        query.low_vector.as_deref()
+    };
+    let Some(vector) = vector.filter(|_| !entity_query.is_empty()) else {
+        return Vec::new();
+    };
+    let visible: HashSet<&str> = entities
+        .iter()
+        .filter(|entity| entity.window.is_valid_on(as_of))
+        .map(|entity| entity.name.as_str())
+        .collect();
+    let mut index: VectorIndex<String> = VectorIndex::new(threshold);
+    for record in records {
+        if matches!(record.kind, VectorKind::Entity) && visible.contains(record.id.as_str()) {
+            index.insert(record.id.clone(), record.vector.clone(), record.id.clone());
+        }
+    }
+    index
+        .query(vector, options.top_k)
+        .into_iter()
+        .map(|hit| hit.payload)
+        .collect()
 }
 
 /// Every endpoint pair a relation vector id `left→right` can stand for.

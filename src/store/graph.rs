@@ -8,7 +8,7 @@
 use crate::edition::Date;
 use crate::error::Result;
 use crate::store::neo4j::{GraphStoreConfig, GraphStoreKind, Neo4jStore};
-use crate::store::postgres_graph::PgGraphStore;
+use crate::store::postgres_graph::{PgGraphStore, RankedIncident};
 use crate::store::records::{StoredEntity, StoredRelation};
 
 pub(super) enum GraphStore {
@@ -192,6 +192,37 @@ impl GraphStore {
                     .collect())
             }
             Self::Postgres(store) => store.load_degrees(names, as_of),
+        }
+    }
+
+    /// The incident relations of `names` that the local retrieval branch
+    /// ranks highest, and the node degrees of `names` and their neighbours.
+    ///
+    /// PostgreSQL keeps the best pairs of every name (see `load_ranked_incident`
+    /// in its SQL module). Neo4j returns every incident relation, which is the
+    /// exact answer.
+    pub(super) fn load_ranked_incident(
+        &self,
+        names: &[String],
+        as_of: Option<Date>,
+    ) -> Result<RankedIncident> {
+        match self {
+            Self::Neo4j(_) => {
+                let relations = self.load_incident(names, as_of)?;
+                let mut ends: Vec<String> = names.to_vec();
+                let mut seen: std::collections::HashSet<&str> =
+                    names.iter().map(String::as_str).collect();
+                for relation in &relations {
+                    for name in [&relation.src, &relation.tgt] {
+                        if seen.insert(name.as_str()) {
+                            ends.push(name.clone());
+                        }
+                    }
+                }
+                let degrees = self.load_degrees(&ends, as_of)?;
+                Ok((relations, degrees))
+            }
+            Self::Postgres(store) => store.load_ranked_incident(names, as_of),
         }
     }
 

@@ -45,6 +45,11 @@ const BATCH: usize = 256;
 /// With Qdrant's default (`ef = limit`) a kind-filtered search on the GOST
 /// corpus (165 thousand points) returned only 33 of the exact top 64 entities
 /// for one query; twice the limit gave 64 of 64 at the same latency.
+///
+/// A wider beam does not help a date-filtered search: on 2008-01-01 the
+/// filtered walk found 226 of the 240 exact top-40 entities of six queries
+/// and 210 of the 240 chunks with `ef` = 2048, and no more with 8192; ACORN
+/// raised it to 234 and 239 at the same latency (~45 ms).
 const SEARCH_EF_FACTOR: usize = 2;
 /// Point ids per set-payload request.
 const PAYLOAD_BATCH: usize = 1024;
@@ -254,13 +259,21 @@ impl Client {
             // query were chunks), so a kind would reach the query with a
             // handful of candidates.
             for kind in [VectorKind::Chunk, VectorKind::Entity, VectorKind::Relation] {
+                let mut params = json!({ "hnsw_ef": limit.saturating_mul(SEARCH_EF_FACTOR) });
+                if as_of.is_some() {
+                    // A past date excludes most of a query's nearest points, and
+                    // the plain filtered HNSW walk loses the visible ones behind
+                    // them; ACORN also explores the neighbours of excluded
+                    // points (Qdrant 1.16+, only for selective filters).
+                    params["acorn"] = json!({ "enable": true });
+                }
                 let body = json!({
                     "vector": vector,
                     "limit": limit,
                     "with_payload": true,
                     "with_vector": false,
                     "filter": search_filter(kind, as_of),
-                    "params": { "hnsw_ef": limit.saturating_mul(SEARCH_EF_FACTOR) },
+                    "params": params,
                 });
                 let response = match self
                     .post_optional(&self.collection_path("/points/search"), body)
