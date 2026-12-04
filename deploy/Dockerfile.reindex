@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
 
-# Reindex-only image. It builds the current source (including the
-# `/workspaces/{name}/chunks` endpoint) so pre-chunked GOST table rows can be
-# stored without re-chunking or graph extraction. The production `rustrag`
-# service still runs the published release image.
+# Image of the current source. The `rustrag-reindex` service uses it (including
+# the `/workspaces/{name}/chunks` endpoint) so pre-chunked GOST table rows can be
+# stored without re-chunking or graph extraction. The `rustrag` service runs the
+# published release image (`deploy/Dockerfile`) unless `deploy/compose.source.yml`
+# is added, which builds it from this file.
 FROM rust:bookworm AS build
 
 # release: fat LTO, for the image that indexes the corpus. fast: no LTO, a build in

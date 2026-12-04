@@ -36,6 +36,11 @@ All notable changes to RustRAG are documented here.
   only. Qdrant is pinned to `v1.20.2`.
 - The Dockerfile fails when `RUSTRAG_DEB_SHA256` is empty; the checksum is always
   verified.
+- `deploy/compose.source.yml` builds the `rustrag` service from the current
+  source (`deploy/Dockerfile.reindex`, image `rustrag:source`, profile from
+  `RUSTRAG_PROFILE`). The default `rustrag:0.65.0` image installs the release
+  `.deb` and has none of the changes after the tag; the compose file and the
+  deploy README say so.
 
 ### Editions
 

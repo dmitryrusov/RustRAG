@@ -1,0 +1,17 @@
+# Сервис rustrag из текущего исходного кода вместо релиза с GitHub.
+#
+# deploy/compose.yml ставит в образ rustrag:0.65.0 опубликованный .deb, поэтому правки после
+# тега v0.65.0 в нём отсутствуют. Этот файл подменяет сборку на deploy/Dockerfile.reindex
+# (компиляция в образе) и даёт образу отдельный тег, чтобы его нельзя было спутать с релизом:
+#
+#   docker compose -f deploy/compose.yml -f deploy/compose.source.yml up -d --build rustrag
+#
+# Профиль сборки: release (fat LTO, ~6 мин) по умолчанию; для проверки правок
+# $env:RUSTRAG_PROFILE = "fast" (без LTO, ~2 мин при правке одной строки).
+services:
+  rustrag:
+    build:
+      dockerfile: deploy/Dockerfile.reindex
+      args:
+        PROFILE: ${RUSTRAG_PROFILE:-release}
+    image: rustrag:source

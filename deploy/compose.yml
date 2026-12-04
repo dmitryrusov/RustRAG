@@ -6,7 +6,8 @@ name: rustrag
 #   postgres — PostgreSQL: граф воркспейсов (сущности, occurrence, связи).
 #   llm      — Gemma 4 E4B (GGUF Q4_K_M) на llama.cpp, OpenAI-совместимый API.
 #   embed    — USER-bge-m3 (dense 1024) на CUDA, /v1/embeddings.
-#   rustrag  — приложение (релизный образ 0.65.0), WebUI + REST.
+#   rustrag  — приложение (релизный образ 0.65.0), WebUI + REST. Из текущего
+#              кода: -f deploy/compose.source.yml (см. этот файл).
 #   openai   — OpenAI-совместимый шлюз для внешних приложений.
 #
 # Start:  docker compose -f deploy/compose.yml up -d --build
@@ -134,6 +135,8 @@ services:
       - default
 
   rustrag:
+    # Релиз с GitHub: правок после тега v0.65.0 здесь нет. Текущий код —
+    # deploy/compose.source.yml (образ rustrag:source).
     build:
       context: ..
       dockerfile: deploy/Dockerfile
