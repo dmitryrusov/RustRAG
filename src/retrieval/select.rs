@@ -157,6 +157,22 @@ pub fn pick_by_vector_similarity(
     num_of_chunks: usize,
     context: &VectorContext<'_>,
 ) -> Vec<String> {
+    pick_vectors(groups, num_of_chunks, context, false)
+}
+
+/// [`pick_by_vector_similarity`] over a vector map that is known to hold only
+/// the best-ranked candidates (`skip_missing`).
+///
+/// The candidate-scoped snapshot fetches the top chunks of the group union by
+/// similarity; a chunk without a vector ranks below every fetched one, so it is
+/// skipped instead of aborting the pick. As long as the fetch covers the quota,
+/// the result equals the exact pick over the full union.
+fn pick_vectors(
+    groups: &[Vec<String>],
+    num_of_chunks: usize,
+    context: &VectorContext<'_>,
+    skip_missing: bool,
+) -> Vec<String> {
     if groups.is_empty() || num_of_chunks == 0 {
         return Vec::new();
     }
@@ -176,6 +192,9 @@ pub fn pick_by_vector_similarity(
     let mut scored = Vec::with_capacity(ids.len());
     for id in &ids {
         let Some(vector) = context.vectors.get(id) else {
+            if skip_missing {
+                continue;
+            }
             return Vec::new();
         };
         let Some(similarity) = cosine_similarity(context.query, vector) else {
@@ -203,12 +222,22 @@ pub fn entity_chunk_selection(
     pick: ChunkPick,
     context: Option<&VectorContext<'_>>,
 ) -> ChunkSelection {
+    entity_chunk_selection_with(entities, max_related_chunks, pick, context, false)
+}
+
+pub(crate) fn entity_chunk_selection_with(
+    entities: &[Entity],
+    max_related_chunks: usize,
+    pick: ChunkPick,
+    context: Option<&VectorContext<'_>>,
+    skip_missing: bool,
+) -> ChunkSelection {
     let groups: Vec<Vec<String>> = entities
         .iter()
         .filter(|entity| !entity.source_ids.is_empty())
         .map(|entity| entity.source_ids.clone())
         .collect();
-    select(groups, max_related_chunks, pick, context)
+    select(groups, max_related_chunks, pick, context, skip_missing)
 }
 
 /// Chunks mentioned by the given relations, excluding chunks already selected
@@ -219,6 +248,17 @@ pub fn relation_chunk_selection(
     pick: ChunkPick,
     context: Option<&VectorContext<'_>>,
     exclude: &HashSet<String>,
+) -> ChunkSelection {
+    relation_chunk_selection_with(relations, max_related_chunks, pick, context, exclude, false)
+}
+
+pub(crate) fn relation_chunk_selection_with(
+    relations: &[RelationHit],
+    max_related_chunks: usize,
+    pick: ChunkPick,
+    context: Option<&VectorContext<'_>>,
+    exclude: &HashSet<String>,
+    skip_missing: bool,
 ) -> ChunkSelection {
     let groups: Vec<Vec<String>> = relations
         .iter()
@@ -233,7 +273,7 @@ pub fn relation_chunk_selection(
         })
         .filter(|group: &Vec<String>| !group.is_empty())
         .collect();
-    select(groups, max_related_chunks, pick, context)
+    select(groups, max_related_chunks, pick, context, skip_missing)
 }
 
 fn select(
@@ -241,6 +281,7 @@ fn select(
     max_related_chunks: usize,
     pick: ChunkPick,
     context: Option<&VectorContext<'_>>,
+    skip_missing: bool,
 ) -> ChunkSelection {
     let (groups, frequency) = deduplicate_groups(raw_groups);
     if groups.is_empty() || max_related_chunks == 0 {
@@ -253,7 +294,7 @@ fn select(
     if pick == ChunkPick::Vector {
         let quota = vector_quota(max_related_chunks, groups.len());
         if let Some(context) = context {
-            let ids = pick_by_vector_similarity(&groups, quota, context);
+            let ids = pick_vectors(&groups, quota, context, skip_missing);
             if !ids.is_empty() {
                 return ChunkSelection {
                     ids,
@@ -446,6 +487,38 @@ mod tests {
             vectors: &vectors,
         };
         assert!(pick_by_vector_similarity(&groups, 1, &context).is_empty());
+    }
+
+    #[test]
+    fn partial_vectors_rank_the_fetched_subset_and_keep_the_quota() {
+        // Two groups, so the VECTOR quota is max(1, 2 * 2 / 2) = 2. Only the
+        // best-ranked chunks carry vectors; the rest must not abort the pick.
+        let entities = vec![
+            Entity {
+                name: "a".into(),
+                source_ids: group(&["a1", "a2", "a3"]),
+                ..Default::default()
+            },
+            Entity {
+                name: "b".into(),
+                source_ids: group(&["b1", "b2"]),
+                ..Default::default()
+            },
+        ];
+        let mut vectors = HashMap::new();
+        vectors.insert("a3".to_string(), vec![1.0, 0.0]);
+        vectors.insert("b2".to_string(), vec![0.8, 0.2]);
+        let query = [1.0, 0.0];
+        let context = VectorContext {
+            query: &query,
+            vectors: &vectors,
+        };
+        let exact = entity_chunk_selection(&entities, 2, ChunkPick::Vector, Some(&context));
+        assert_eq!(exact.method, Some(ChunkPick::Weighted));
+        let partial =
+            entity_chunk_selection_with(&entities, 2, ChunkPick::Vector, Some(&context), true);
+        assert_eq!(partial.method, Some(ChunkPick::Vector));
+        assert_eq!(partial.ids, vec!["a3", "b2"]);
     }
 
     #[test]

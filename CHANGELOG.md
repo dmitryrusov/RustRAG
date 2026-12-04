@@ -2,6 +2,28 @@
 
 All notable changes to RustRAG are documented here.
 
+## Unreleased
+
+### Retrieval (`--vector-ann`)
+
+- A relation that Qdrant returns as a candidate now reaches the global branch
+  even when neither endpoint is an entity candidate: the relation rows are read
+  by endpoint pair and both endpoints are loaded. Before, such candidates only
+  fetched a vector that no graph relation could match.
+- KG-related chunks are chosen by the retrieval rules, not by chunk id. The
+  entity and relation selection runs first; then, for `pick=vector`, Qdrant
+  returns the exact top chunks of the related union by similarity (enough to
+  cover the VECTOR quota), and the chunk index is partial, so the pick ranks
+  those vectors instead of silently falling back to weighted polling. For
+  `pick=weight` no vector is fetched; the selected chunk texts come from the
+  workspace records. The previous code kept the 512 lexicographically smallest
+  related ids, which dropped most chunks of a hub entity.
+- `Workspace::ann_snapshot` takes the `RetrievalOptions` and `RetrievalQuery`
+  of the query instead of a list of vectors.
+- A relation vector is matched to its relation whatever direction the first
+  stored record has (vectors use the sorted pair). This also applies to the
+  exact snapshot.
+
 ## 0.65.0
 
 WebUI fixes and an admin page.

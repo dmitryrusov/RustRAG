@@ -4,8 +4,13 @@ use std::collections::{HashMap, HashSet};
 
 use crate::edition::Date;
 use crate::error::{Error, Result};
+use crate::pipeline::relation_vector_id;
 use crate::retrieval::graph::{pair_key, Chunk, Entity, MemoryGraph, Relation, VectorIndex};
-use crate::retrieval::{retrieve, RetrievalOptions, RetrievalQuery, RetrievalResult};
+use crate::retrieval::{
+    retrieve, select_kg, select_related_chunks, vector_quota, ChunkPick, KgSelection,
+    RetrievalMode, RetrievalOptions, RetrievalQuery, RetrievalResult,
+};
+use crate::store::qdrant::QdrantStore;
 use crate::store::records::{StoredChunk, StoredEntity, StoredRelation, VectorKind, VectorRecord};
 use crate::store::workspace::Workspace;
 
@@ -19,11 +24,17 @@ const ANN_OVERFETCH: usize = 4;
 /// Hard bound on the points decoded for one ANN query, whatever the limit.
 const ANN_MAX_FETCH: usize = 4096;
 
-/// Related chunks whose vectors are fetched for the entity/relation branches.
+/// Extra related-chunk vectors fetched beyond the VECTOR quota.
 ///
-/// The exact path reranks a handful of chunks per group; on the candidate path
-/// every fetched vector is a network transfer, so the list is bounded.
-const ANN_RELATED_CHUNKS: usize = 512;
+/// Qdrant scores in `f32` on normalised vectors, the local pick in `f64`; the
+/// margin keeps a near-tie at the quota boundary inside the fetched set.
+const ANN_RELATED_SLACK: usize = 16;
+
+/// Bound on the related chunk ids one branch sends to Qdrant.
+///
+/// The ids are taken in group rank order, so the bound only drops chunks of
+/// the lowest-ranked groups of an extreme hub neighbourhood.
+const ANN_RELATED_MAX_IDS: usize = 65_536;
 
 /// In-memory view of the records visible on one date.
 pub struct Snapshot {
@@ -47,20 +58,33 @@ impl Workspace {
         self.snapshot_with_vectors(as_of, threshold, &self.vectors)
     }
 
-    /// Build a snapshot from an approximate candidate set.
+    /// Build a snapshot from an approximate candidate set for one query.
     ///
     /// This is the query-only counterpart of [`Workspace::snapshot`] for a
-    /// workspace opened with [`ann_limit`](Workspace::ann_limit). Qdrant returns
-    /// the top candidates for every supplied query vector, the graph rows are
-    /// then fetched **by key** (candidate entities, their incident relations and
-    /// one hop of neighbours), and only that slice becomes a [`Snapshot`]. The
-    /// cost follows the candidate limit instead of the corpus, so a full GOST
-    /// collection can be queried in a fixed time and a fixed memory budget.
+    /// workspace opened with [`ann_limit`](Workspace::ann_limit). It runs in
+    /// three steps, each bounded by the candidate limit instead of the corpus:
     ///
-    /// The result is approximate: a vector or an edge that Qdrant and the
-    /// one-hop fetch did not return cannot be selected. The date filter is
-    /// applied locally, after the search, because the collection payload has no
-    /// validity window; the search asks for a multiple of `limit` to survive it.
+    /// 1. Qdrant returns the top chunk, entity and relation candidates for
+    ///    every query vector (`low`, `high`, `query`); the date filter is
+    ///    applied locally because the payload has no validity window.
+    /// 2. The graph rows are fetched **by key**: candidate entities and their
+    ///    incident edges, candidate relations by endpoint pair, and the
+    ///    entities at the ends of all of them. The vectors of the candidates
+    ///    are read by id.
+    /// 3. The entity/relation selection of [`retrieve`] is run on that slice
+    ///    to learn which entities and relations reach the answer. For them,
+    ///    the KG-related chunks are attached: with [`ChunkPick::Vector`] the
+    ///    exact top chunks of the related union by similarity to the query
+    ///    are fetched from Qdrant (enough to cover the VECTOR quota), and the
+    ///    payload of every chunk the pick then selects is added from the
+    ///    workspace records. The chunk index is marked
+    ///    [partial](VectorIndex::mark_partial), so the pick ranks the fetched
+    ///    vectors instead of falling back to weighted polling.
+    ///
+    /// Given the same candidates, the KG-related chunk selection equals the
+    /// exact path's. The result is still approximate where the candidate set
+    /// is: a vector or an edge that Qdrant and the one-hop fetch did not return
+    /// cannot be selected, and node degrees are counted inside the slice.
     ///
     /// # Errors
     ///
@@ -70,7 +94,8 @@ impl Workspace {
         &self,
         as_of: Date,
         threshold: f32,
-        query_vectors: &[&[f32]],
+        options: &RetrievalOptions,
+        query: &RetrievalQuery,
         limit: usize,
     ) -> Result<Snapshot> {
         let Some(store) = &self.qdrant else {
@@ -84,11 +109,18 @@ impl Workspace {
             ));
         }
         let mut unique: Vec<Vec<f32>> = Vec::new();
-        for vector in query_vectors {
+        for vector in [
+            query.low_vector.as_deref(),
+            query.high_vector.as_deref(),
+            query.query_vector.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
             if vector.is_empty() {
                 continue;
             }
-            if !unique.iter().any(|existing| existing.as_slice() == *vector) {
+            if !unique.iter().any(|existing| existing.as_slice() == vector) {
                 unique.push(vector.to_vec());
             }
         }
@@ -124,50 +156,47 @@ impl Workspace {
 
         let (entities, relations) = match self.graph.as_ref() {
             Some(graph) => {
-                // Candidate entities, then their one-hop edges, then the
-                // entities those edges point at.
-                let mut entities = graph.load_names(&entity_names, Some(as_of))?;
-                let mut names: HashSet<String> = entity_names.iter().cloned().collect();
-                names.extend(entities.iter().map(|entity| entity.name.clone()));
-                let names: Vec<String> = names.into_iter().collect();
-                let relations = graph.load_incident(&names, Some(as_of))?;
-                let mut neighbours: Vec<String> = Vec::new();
+                let candidate_names: HashSet<&str> =
+                    entity_names.iter().map(String::as_str).collect();
+                let mut relations = graph.load_incident(&entity_names, Some(as_of))?;
+                // A relation candidate touching a candidate entity is already
+                // among the incident edges; the others are read by pair, so a
+                // relation found on its own reaches the global branch.
+                let pairs: Vec<(String, String)> = relation_ids
+                    .iter()
+                    .flat_map(|id| relation_id_pairs(id))
+                    .filter(|(left, right)| {
+                        !candidate_names.contains(left.as_str())
+                            && !candidate_names.contains(right.as_str())
+                    })
+                    .collect();
+                if !pairs.is_empty() {
+                    relations.extend(graph.load_pairs(&pairs, Some(as_of))?);
+                }
+                // Candidate entities first, then every edge endpoint.
+                let mut names: Vec<String> = entity_names.clone();
+                let mut seen: HashSet<String> = entity_names.iter().cloned().collect();
+                let mut endpoints: Vec<String> = Vec::new();
                 for relation in &relations {
                     for name in [&relation.src, &relation.tgt] {
-                        if !names.contains(name) {
-                            neighbours.push(name.clone());
+                        if seen.insert(name.clone()) {
+                            endpoints.push(name.clone());
                         }
                     }
                 }
-                neighbours.sort();
-                neighbours.dedup();
-                if !neighbours.is_empty() {
-                    entities.extend(graph.load_names(&neighbours, Some(as_of))?);
-                }
+                endpoints.sort();
+                names.extend(endpoints);
+                let entities = if names.is_empty() {
+                    Vec::new()
+                } else {
+                    graph.load_names(&names, Some(as_of))?
+                };
                 (entities, relations)
             }
             // A graph kept inside the record store was loaded with the
             // workspace; the candidate slice is the whole (small) graph.
             None => (self.entities.clone(), self.relations.clone()),
         };
-
-        // Chunks named by the selected entities and relations, plus the chunk
-        // candidates themselves. Their vectors are fetched by id in one
-        // filtered read, so the local reranker works on the same data as the
-        // exact path. The related list is bounded: the exact path reranks a
-        // handful of chunks per group, not every chunk a hub entity mentions.
-        let mut related: Vec<String> = Vec::new();
-        for entity in &entities {
-            related.extend(entity.source_ids.iter().cloned());
-        }
-        for relation in &relations {
-            related.extend(relation.source_ids.iter().cloned());
-        }
-        related.retain(|id| !chunk_ids.contains(id));
-        related.sort();
-        related.dedup();
-        related.truncate(ANN_RELATED_CHUNKS);
-        chunk_ids.extend(related);
 
         let mut wanted: HashSet<String> = chunk_ids.iter().cloned().collect();
         wanted.extend(entity_names.iter().cloned());
@@ -180,24 +209,191 @@ impl Workspace {
 
         let mut chunks: Vec<StoredChunk> = Vec::with_capacity(chunk_ids.len());
         for id in &chunk_ids {
-            if let Some(&position) = self.chunk_positions.get(id) {
-                let chunk = &self.chunks[position];
-                if chunk.window.is_valid_on(as_of) {
-                    chunks.push(chunk.clone());
-                }
+            if let Some(chunk) = self.visible_chunk(id, as_of) {
+                chunks.push(chunk.clone());
             }
         }
 
-        Ok(build_snapshot(
-            as_of, threshold, &records, &chunks, &entities, &relations,
-        ))
+        let mut snapshot =
+            build_snapshot(as_of, threshold, &records, &chunks, &entities, &relations);
+        snapshot.chunks.mark_partial();
+        if options.mode != RetrievalMode::Naive {
+            self.attach_related_chunks(store, &mut snapshot, as_of, options, query)?;
+        }
+        Ok(snapshot)
+    }
+
+    /// Add the KG-related chunks the selection of `options`/`query` needs.
+    ///
+    /// The entity and relation selection does not depend on chunk vectors,
+    /// so it is computed first. For VECTOR, the related union of each branch
+    /// is searched in Qdrant for its exact top chunks: the entity quota for
+    /// entities, the relation quota plus the entity quota for relations
+    /// (relation groups exclude the entity picks). The top-`k` of a union is
+    /// contained in the fetched vectors plus the vectors already present, so
+    /// the pick over the partial index equals the pick over every vector.
+    /// Then the chunk selection is run once more to learn the selected ids,
+    /// and the payloads of those not yet in the index (WEIGHT picks, or a
+    /// VECTOR fallback) are added without a vector.
+    fn attach_related_chunks(
+        &self,
+        store: &QdrantStore,
+        snapshot: &mut Snapshot,
+        as_of: Date,
+        options: &RetrievalOptions,
+        query: &RetrievalQuery,
+    ) -> Result<()> {
+        let kg = select_kg(
+            &snapshot.graph,
+            &snapshot.entities,
+            &snapshot.relations,
+            options,
+            query,
+        );
+        if kg.entities.is_empty() && kg.relations.is_empty() {
+            return Ok(());
+        }
+        let query_vector = query
+            .query_vector
+            .as_deref()
+            .filter(|vector| !vector.is_empty());
+        if let (ChunkPick::Vector, Some(vector)) = (options.pick, query_vector) {
+            let entity_quota = vector_quota(
+                options.related_chunk_number,
+                kg.entities
+                    .iter()
+                    .filter(|hit| !hit.entity.source_ids.is_empty())
+                    .count(),
+            );
+            let relation_quota = vector_quota(
+                options.related_chunk_number,
+                kg.relations
+                    .iter()
+                    .filter(|hit| !hit.relation.source_ids.is_empty())
+                    .count(),
+            );
+            if entity_quota > 0 {
+                let ids = self.related_ids(
+                    kg.entities.iter().map(|hit| &hit.entity.source_ids),
+                    as_of,
+                    &snapshot.chunks,
+                );
+                self.fetch_related(
+                    store,
+                    &mut snapshot.chunks,
+                    vector,
+                    &ids,
+                    entity_quota + ANN_RELATED_SLACK,
+                )?;
+            }
+            if relation_quota > 0 {
+                let ids = self.related_ids(
+                    kg.relations.iter().map(|hit| &hit.relation.source_ids),
+                    as_of,
+                    &snapshot.chunks,
+                );
+                self.fetch_related(
+                    store,
+                    &mut snapshot.chunks,
+                    vector,
+                    &ids,
+                    relation_quota + entity_quota + ANN_RELATED_SLACK,
+                )?;
+            }
+        }
+        self.attach_selected_payloads(snapshot, as_of, options, query, &kg);
+        Ok(())
+    }
+
+    /// Visible related chunk ids of `groups` that are not in `index` yet, in
+    /// group order, bounded by [`ANN_RELATED_MAX_IDS`].
+    fn related_ids<'a>(
+        &self,
+        groups: impl Iterator<Item = &'a Vec<String>>,
+        as_of: Date,
+        index: &VectorIndex<Chunk>,
+    ) -> Vec<String> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut out = Vec::new();
+        for group in groups {
+            for id in group {
+                if out.len() >= ANN_RELATED_MAX_IDS {
+                    return out;
+                }
+                if seen.insert(id.as_str())
+                    && !index.contains(id)
+                    && self.chunk_is_visible(id, as_of)
+                {
+                    out.push(id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Fetch the exact top `limit` chunk vectors among `ids` and index them.
+    fn fetch_related(
+        &self,
+        store: &QdrantStore,
+        index: &mut VectorIndex<Chunk>,
+        vector: &[f32],
+        ids: &[String],
+        limit: usize,
+    ) -> Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for record in store.search_within(vector, VectorKind::Chunk, ids, limit)? {
+            if index.contains(&record.id) {
+                continue;
+            }
+            if let Some(&position) = self.chunk_positions.get(&record.id) {
+                let chunk = self.chunks[position].to_chunk();
+                index.insert(record.id, record.vector, chunk);
+            }
+        }
+        Ok(())
+    }
+
+    /// Add, without a vector, the payload of every selected related chunk
+    /// that the index does not hold yet.
+    ///
+    /// An entry without a vector is invisible to the similarity pick of a
+    /// partial index and to vector search, so the selection is unchanged;
+    /// only `resolve_chunks` can now find the text.
+    fn attach_selected_payloads(
+        &self,
+        snapshot: &mut Snapshot,
+        as_of: Date,
+        options: &RetrievalOptions,
+        query: &RetrievalQuery,
+        kg: &KgSelection,
+    ) {
+        let (entity_selection, relation_selection) =
+            select_related_chunks(&snapshot.chunks, options, query, kg);
+        for id in entity_selection.ids.iter().chain(&relation_selection.ids) {
+            if snapshot.chunks.contains(id) {
+                continue;
+            }
+            if let Some(chunk) = self.visible_chunk(id, as_of) {
+                snapshot
+                    .chunks
+                    .insert(id.clone(), Vec::new(), chunk.to_chunk());
+            }
+        }
+    }
+
+    /// The chunk record behind `id` when it is in force on `as_of`.
+    fn visible_chunk(&self, id: &str, as_of: Date) -> Option<&StoredChunk> {
+        self.chunk_positions
+            .get(id)
+            .map(|&position| &self.chunks[position])
+            .filter(|chunk| chunk.window.is_valid_on(as_of))
     }
 
     /// Whether the chunk behind a candidate id is in force on `as_of`.
     fn chunk_is_visible(&self, id: &str, as_of: Date) -> bool {
-        self.chunk_positions
-            .get(id)
-            .is_some_and(|&position| self.chunks[position].window.is_valid_on(as_of))
+        self.visible_chunk(id, as_of).is_some()
     }
 
     fn snapshot_with_vectors(
@@ -277,10 +473,19 @@ fn build_snapshot(
     let mut entities_index = VectorIndex::new(threshold);
     let mut relations_index = VectorIndex::new(threshold);
     let mut chunks_index = VectorIndex::new(threshold);
-    let relation_by_id: HashMap<String, &Relation> = merged_relations
-        .iter()
-        .map(|relation| (relation_id(relation), relation))
-        .collect();
+    // Relation vectors are stored under the sorted endpoint pair
+    // (`relation_vector_id`), while a merged relation keeps the direction of
+    // its first record. Both spellings resolve, and the index key is the
+    // sorted one, so a reversed first record no longer drops the vector.
+    let mut relation_by_id: HashMap<String, &Relation> = HashMap::new();
+    for relation in &merged_relations {
+        relation_by_id.insert(relation_vector_id(&relation.src, &relation.tgt), relation);
+    }
+    for relation in &merged_relations {
+        relation_by_id
+            .entry(relation_id(relation))
+            .or_insert(relation);
+    }
     for record in records {
         match record.kind {
             VectorKind::Entity => {
@@ -295,7 +500,7 @@ fn build_snapshot(
             VectorKind::Relation => {
                 if let Some(relation) = relation_by_id.get(&record.id) {
                     relations_index.insert(
-                        record.id.clone(),
+                        relation_vector_id(&relation.src, &relation.tgt),
                         record.vector.clone(),
                         (*relation).clone(),
                     );
@@ -361,6 +566,21 @@ impl Workspace {
 /// Stable storage id of a relation.
 pub fn relation_id(relation: &Relation) -> String {
     format!("{}→{}", relation.src, relation.tgt)
+}
+
+/// Every endpoint pair a relation vector id `left→right` can stand for.
+///
+/// An entity name may itself contain `→`, so each separator position yields
+/// a candidate pair; pairs that name no stored relation simply match nothing.
+fn relation_id_pairs(id: &str) -> Vec<(String, String)> {
+    const SEPARATOR: &str = "→";
+    id.match_indices(SEPARATOR)
+        .filter_map(|(at, _)| {
+            let left = &id[..at];
+            let right = &id[at + SEPARATOR.len()..];
+            (!left.is_empty() && !right.is_empty()).then(|| (left.to_string(), right.to_string()))
+        })
+        .collect()
 }
 
 fn merge_entity(into: &mut Entity, stored: &StoredEntity) {
@@ -506,6 +726,86 @@ mod tests {
         // endpoint but is not loaded, which is what bounds the candidate path.
         assert_eq!(snapshot.graph.entity_count(), 1);
         assert_eq!(snapshot.graph.relation_count(), 1);
+    }
+
+    #[test]
+    fn a_reversed_first_record_keeps_its_relation_vector() {
+        // Vectors are stored under the sorted pair; the merged relation keeps
+        // the direction of its first record ("кредитор" > "должник").
+        let relations = vec![relation("кредитор", "должник", "2020-01-01", &[])];
+        let records = vec![vector(VectorKind::Relation, "должник→кредитор", 1.0)];
+        let snapshot = build_snapshot(date("2021-06-01"), 0.0, &records, &[], &[], &relations);
+        assert_eq!(snapshot.relations.len(), 1);
+        assert!(snapshot.relations.get("должник→кредитор").is_some());
+    }
+
+    #[test]
+    fn relation_ids_split_at_every_separator() {
+        assert_eq!(
+            relation_id_pairs("должник→кредитор"),
+            vec![("должник".to_string(), "кредитор".to_string())]
+        );
+        assert_eq!(
+            relation_id_pairs("a→b→c"),
+            vec![
+                ("a".to_string(), "b→c".to_string()),
+                ("a→b".to_string(), "c".to_string()),
+            ]
+        );
+        assert!(relation_id_pairs("→x").is_empty());
+        assert!(relation_id_pairs("plain").is_empty());
+    }
+
+    #[test]
+    fn a_partial_chunk_index_keeps_vector_pick_for_a_hub() {
+        // A hub entity names 2000 chunks; only the three closest carry vectors,
+        // the rest are absent. VECTOR must rank those three instead of falling
+        // back to weighted polling over the first ids.
+        let sources: Vec<String> = (0..2000).map(|index| format!("c{index:04}")).collect();
+        let source_refs: Vec<&str> = sources.iter().map(String::as_str).collect();
+        let entities = vec![entity("сталь", "2020-01-01", &source_refs)];
+        let mut records = vec![vector(VectorKind::Entity, "сталь", 1.0)];
+        let mut chunks = Vec::new();
+        for (id, value) in [("c1999", 1.0f32), ("c1500", 0.5), ("c0700", 0.1)] {
+            chunks.push(chunk(id, "2020-01-01"));
+            records.push(VectorRecord {
+                kind: VectorKind::Chunk,
+                id: id.to_string(),
+                vector: vec![1.0, 1.0 - value],
+            });
+        }
+        let mut snapshot =
+            build_snapshot(date("2021-06-01"), 0.0, &records, &chunks, &entities, &[]);
+        let options = RetrievalOptions {
+            mode: crate::retrieval::RetrievalMode::Local,
+            related_chunk_number: 2,
+            pick: ChunkPick::Vector,
+            ..RetrievalOptions::default()
+        };
+        let query = RetrievalQuery {
+            low_keywords: "сталь".into(),
+            low_vector: Some(vec![1.0, 0.0]),
+            query_vector: Some(vec![1.0, 0.0]),
+            ..RetrievalQuery::default()
+        };
+        let pick = |snapshot: &Snapshot| {
+            let kg = select_kg(
+                &snapshot.graph,
+                &snapshot.entities,
+                &snapshot.relations,
+                &options,
+                &query,
+            );
+            select_related_chunks(&snapshot.chunks, &options, &query, &kg).0
+        };
+        let exact = pick(&snapshot);
+        assert_eq!(exact.method, Some(ChunkPick::Weighted));
+
+        snapshot.chunks.mark_partial();
+        let partial = pick(&snapshot);
+        assert_eq!(partial.method, Some(ChunkPick::Vector));
+        // Quota max(1, 2 * 1 / 2) = 1: the closest chunk.
+        assert_eq!(partial.ids, vec!["c1999"]);
     }
 
     #[test]

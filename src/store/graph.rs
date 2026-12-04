@@ -125,6 +125,38 @@ impl GraphStore {
         }
     }
 
+    /// Read the relations whose endpoints form one of `pairs`, in either
+    /// direction.
+    ///
+    /// This is how the candidate-scoped snapshot loads relation candidates
+    /// that Qdrant returned on their own, without an entity candidate at
+    /// either end.
+    pub(super) fn load_pairs(
+        &self,
+        pairs: &[(String, String)],
+        as_of: Option<Date>,
+    ) -> Result<Vec<StoredRelation>> {
+        match self {
+            Self::Neo4j(store) => {
+                let wanted: std::collections::HashSet<(String, String)> = pairs
+                    .iter()
+                    .map(|(left, right)| crate::retrieval::pair_key(left, right))
+                    .collect();
+                let (_, relations) = match as_of {
+                    Some(date) => store.load_visible(date)?,
+                    None => store.load()?,
+                };
+                Ok(relations
+                    .into_iter()
+                    .filter(|relation| {
+                        wanted.contains(&crate::retrieval::pair_key(&relation.src, &relation.tgt))
+                    })
+                    .collect())
+            }
+            Self::Postgres(store) => store.load_pairs(pairs, as_of),
+        }
+    }
+
     /// Best-connected entities and their incident edges.
     ///
     /// PostgreSQL answers with a bounded SQL query. Neo4j support is kept: for

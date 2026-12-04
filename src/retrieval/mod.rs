@@ -211,6 +211,19 @@ pub fn resolve_kg_search_queries(
     )
 }
 
+/// Entities and relations chosen by the KG branches, before chunk lookup.
+///
+/// The selection depends only on the graph and the entity/relation vectors,
+/// never on chunk vectors, so a caller can compute it first and then decide
+/// which chunk vectors it needs (the candidate-scoped snapshot does).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KgSelection {
+    /// Entities in final round-robin order.
+    pub entities: Vec<EntityHit>,
+    /// Relations in final round-robin order.
+    pub relations: Vec<RelationHit>,
+}
+
 /// Run the retrieval selection pipeline.
 ///
 /// `graph` supplies node data and adjacency, the vector indexes supply seeds,
@@ -227,6 +240,69 @@ pub fn retrieve(
         return retrieve_naive(chunks, options, query);
     }
 
+    let kg = select_kg(graph, entities, relations, options, query);
+
+    let mut tracking = BTreeMap::new();
+    let mut vector_chunks = Vec::new();
+    if options.mode == RetrievalMode::Mix {
+        if let Some(vector) = query.query_vector.as_deref() {
+            vector_chunks = chunks
+                .query(vector, chunk_limit(options))
+                .into_iter()
+                .map(|hit| hit.payload)
+                .collect();
+            for (index, chunk) in vector_chunks.iter().enumerate() {
+                if !chunk.id.is_empty() {
+                    tracking.insert(
+                        chunk.id.clone(),
+                        ChunkTracking {
+                            source: ChunkSource::Vector,
+                            frequency: 1,
+                            order: index + 1,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    let (entity_selection, relation_selection) = select_related_chunks(chunks, options, query, &kg);
+    let entity_chunks = resolve_chunks(chunks, &entity_selection.ids);
+    record_tracking(
+        &mut tracking,
+        &entity_chunks,
+        ChunkSource::Entity,
+        &entity_selection,
+    );
+    let relation_chunks = resolve_chunks(chunks, &relation_selection.ids);
+    record_tracking(
+        &mut tracking,
+        &relation_chunks,
+        ChunkSource::Relation,
+        &relation_selection,
+    );
+
+    let merged = merge_chunks(&vector_chunks, &entity_chunks, &relation_chunks);
+    RetrievalResult {
+        mode: options.mode,
+        entities: kg.entities,
+        relations: kg.relations,
+        chunks: merged,
+        tracking,
+    }
+}
+
+/// Entity and relation selection of [`retrieve`] (empty for `naive`).
+pub fn select_kg(
+    graph: &MemoryGraph,
+    entities: &VectorIndex<Entity>,
+    relations: &VectorIndex<Relation>,
+    options: &RetrievalOptions,
+    query: &RetrievalQuery,
+) -> KgSelection {
+    if options.mode == RetrievalMode::Naive {
+        return KgSelection::default();
+    }
     let (entity_query, relation_query, entity_uses_high, relation_uses_low) =
         resolve_kg_search_queries(options.mode, &query.low_keywords, &query.high_keywords);
 
@@ -274,38 +350,26 @@ pub fn retrieve(
         }
     }
 
-    let final_entities = round_robin_entities(local_entities, global_entities);
-    let final_relations = round_robin_relations(local_relations, global_relations);
-
-    let mut tracking = BTreeMap::new();
-    let mut vector_chunks = Vec::new();
-    if options.mode == RetrievalMode::Mix {
-        if let Some(vector) = query.query_vector.as_deref() {
-            vector_chunks = chunks
-                .query(vector, chunk_limit(options))
-                .into_iter()
-                .map(|hit| hit.payload)
-                .collect();
-            for (index, chunk) in vector_chunks.iter().enumerate() {
-                if !chunk.id.is_empty() {
-                    tracking.insert(
-                        chunk.id.clone(),
-                        ChunkTracking {
-                            source: ChunkSource::Vector,
-                            frequency: 1,
-                            order: index + 1,
-                        },
-                    );
-                }
-            }
-        }
+    KgSelection {
+        entities: round_robin_entities(local_entities, global_entities),
+        relations: round_robin_relations(local_relations, global_relations),
     }
+}
 
+/// Chunk selection for the entity and the relation groups of `kg`.
+///
+/// Returns `(entity_selection, relation_selection)`; relation groups exclude
+/// the chunks already selected for entities. A [partial](VectorIndex::mark_partial)
+/// chunk index ranks the vectors it holds and skips the others.
+pub fn select_related_chunks(
+    chunks: &VectorIndex<Chunk>,
+    options: &RetrievalOptions,
+    query: &RetrievalQuery,
+    kg: &KgSelection,
+) -> (ChunkSelection, ChunkSelection) {
+    let skip_missing = chunks.is_partial();
     let query_vector = query.query_vector.as_deref().unwrap_or(&[]);
-    let entity_data: Vec<Entity> = final_entities
-        .iter()
-        .map(|hit| hit.entity.clone())
-        .collect();
+    let entity_data: Vec<Entity> = kg.entities.iter().map(|hit| hit.entity.clone()).collect();
     let entity_vectors = chunk_vectors(
         chunks,
         options.pick,
@@ -318,18 +382,12 @@ pub fn retrieve(
         query: query_vector,
         vectors,
     });
-    let entity_selection = entity_chunk_selection(
+    let entity_selection = select::entity_chunk_selection_with(
         &entity_data,
         options.related_chunk_number,
         options.pick,
         entity_context.as_ref(),
-    );
-    let entity_chunks = resolve_chunks(chunks, &entity_selection.ids);
-    record_tracking(
-        &mut tracking,
-        &entity_chunks,
-        ChunkSource::Entity,
-        &entity_selection,
+        skip_missing,
     );
 
     let excluded: HashSet<String> = entity_selection.ids.iter().cloned().collect();
@@ -337,7 +395,7 @@ pub fn retrieve(
         chunks,
         options.pick,
         query_vector,
-        final_relations
+        kg.relations
             .iter()
             .flat_map(|hit| hit.relation.source_ids.iter()),
     );
@@ -345,29 +403,15 @@ pub fn retrieve(
         query: query_vector,
         vectors,
     });
-    let relation_selection = relation_chunk_selection(
-        &final_relations,
+    let relation_selection = select::relation_chunk_selection_with(
+        &kg.relations,
         options.related_chunk_number,
         options.pick,
         relation_context.as_ref(),
         &excluded,
+        skip_missing,
     );
-    let relation_chunks = resolve_chunks(chunks, &relation_selection.ids);
-    record_tracking(
-        &mut tracking,
-        &relation_chunks,
-        ChunkSource::Relation,
-        &relation_selection,
-    );
-
-    let merged = merge_chunks(&vector_chunks, &entity_chunks, &relation_chunks);
-    RetrievalResult {
-        mode: options.mode,
-        entities: final_entities,
-        relations: final_relations,
-        chunks: merged,
-        tracking,
-    }
+    (entity_selection, relation_selection)
 }
 
 /// the source's `chunk_top_k or top_k`: zero means "use `top_k`".

@@ -259,6 +259,26 @@ impl QdrantStore {
         self.ask(|reply| client::Command::SearchIds(vectors.to_vec(), limit, reply))
     }
 
+    /// Exact top `limit` vectors of `kind` among `ids` by cosine similarity to
+    /// `vector`, best first.
+    ///
+    /// Used to fetch only the KG-related chunk vectors that can win the
+    /// similarity pick, instead of every chunk a hub entity mentions.
+    pub(super) fn search_within(
+        &self,
+        vector: &[f32],
+        kind: crate::store::records::VectorKind,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<VectorRecord>> {
+        if vector.is_empty() || ids.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let vector = vector.to_vec();
+        let ids = ids.to_vec();
+        self.ask(|reply| client::Command::SearchWithin(vector, kind, ids, limit, reply))
+    }
+
     /// Reconcile the collection with `vectors`.
     ///
     /// Only new or changed points are upserted, and points whose logical id

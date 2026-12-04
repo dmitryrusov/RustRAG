@@ -111,6 +111,9 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
                 let _ =
                     reply.send(runtime.block_on(load_incident(&pool, &workspace, &names, as_of)));
             }
+            Command::LoadPairs(pairs, as_of, reply) => {
+                let _ = reply.send(runtime.block_on(load_pairs(&pool, &workspace, &pairs, as_of)));
+            }
             Command::TopGraph(nodes, edges, reply) => {
                 let _ = reply.send(runtime.block_on(top_graph(&pool, &workspace, nodes, edges)));
             }
@@ -138,6 +141,9 @@ fn reject(command: Command, message: &str) {
             let _ = reply.send(Err(error()));
         }
         Command::LoadIncident(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::LoadPairs(_, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::TopGraph(_, _, reply) => {
@@ -333,6 +339,66 @@ async fn load_incident(
         ),
     };
     let mut query = sqlx::query(sql).bind(workspace).bind(names);
+    if let Some(filter) = &filter {
+        query = query.bind(filter);
+    }
+    let rows = query.fetch_all(pool).await.map_err(db_error)?;
+    rows.iter().map(relation_from_row).collect()
+}
+
+/// Relations between the listed endpoint pairs, in either direction.
+///
+/// Both orientations of every pair are sent as two parallel arrays and joined
+/// on `(src, tgt)`, so the `(workspace, src)` index drives the lookup and the
+/// cost follows the number of pairs.
+async fn load_pairs(
+    pool: &PgPool,
+    workspace: &str,
+    pairs: &[(String, String)],
+    as_of: Option<Date>,
+) -> Result<Vec<StoredRelation>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut sources: Vec<String> = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
+    for (left, right) in pairs {
+        for (src, tgt) in [(left, right), (right, left)] {
+            if seen.insert((src.clone(), tgt.clone())) {
+                sources.push(src.clone());
+                targets.push(tgt.clone());
+            }
+        }
+    }
+    if sources.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (sql, filter) = match as_of {
+        Some(date) => (
+            "select r.src, r.tgt, r.document_id, r.description, r.keywords, r.weight,
+                    r.source_ids, r.file_path, r.valid_from, r.valid_to
+             from rustrag_graph_relation r
+             join unnest($2::text[], $3::text[]) as p(src, tgt)
+               on r.src = p.src and r.tgt = p.tgt
+             where r.workspace = $1
+               and (r.valid_from is null or r.valid_from <= $4)
+               and (r.valid_to is null or $4 < r.valid_to)
+             order by r.ord",
+            Some(date.to_string()),
+        ),
+        None => (
+            "select r.src, r.tgt, r.document_id, r.description, r.keywords, r.weight,
+                    r.source_ids, r.file_path, r.valid_from, r.valid_to
+             from rustrag_graph_relation r
+             join unnest($2::text[], $3::text[]) as p(src, tgt)
+               on r.src = p.src and r.tgt = p.tgt
+             where r.workspace = $1
+             order by r.ord",
+            None,
+        ),
+    };
+    let mut query = sqlx::query(sql)
+        .bind(workspace)
+        .bind(&sources)
+        .bind(&targets);
     if let Some(filter) = &filter {
         query = query.bind(filter);
     }

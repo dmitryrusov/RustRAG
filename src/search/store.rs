@@ -468,13 +468,8 @@ pub(crate) fn cmd_query(args: QueryArgs) -> Result<()> {
                 };
                 let result = match workspace.ann_limit() {
                     Some(limit) => {
-                        let candidates = [
-                            query.low_vector.as_deref(),
-                            query.high_vector.as_deref(),
-                            query.query_vector.as_deref(),
-                        ];
-                        let candidates: Vec<&[f32]> = candidates.into_iter().flatten().collect();
-                        let snapshot = workspace.ann_snapshot(date, 0.0, &candidates, limit)?;
+                        let snapshot =
+                            workspace.ann_snapshot(date, 0.0, &options, &query, limit)?;
                         workspace.retrieve_snapshot(&snapshot, &options, &query)
                     }
                     None => workspace.retrieve(&options, &query, date, 0.0),

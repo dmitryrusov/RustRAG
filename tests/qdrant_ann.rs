@@ -18,20 +18,25 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 
 use rustrag::edition::{Date, DocumentMeta};
+use rustrag::retrieval::ChunkPick;
+use rustrag::store::records::{StoredEntity, Window};
 use rustrag::store::records::{VectorKind, VectorRecord};
 use rustrag::store::{index_document, IndexOptions, VectorStoreConfig, Workspace};
-use rustrag::{Analyzer, Lemmatizer};
+use rustrag::{Analyzer, Lemmatizer, RetrievalMode, RetrievalOptions, RetrievalQuery};
 
 #[derive(Default)]
 struct Recorded {
     searches: Vec<Value>,
     collections: Vec<String>,
     scrolls: usize,
+    batches: Vec<Value>,
 }
 
 struct MockState {
     recorded: Recorded,
     points: Vec<Value>,
+    /// Points `/points/search` returns; `None` means every point.
+    candidates: Option<Vec<Value>>,
 }
 
 type Shared = Arc<Mutex<MockState>>;
@@ -45,8 +50,56 @@ async fn search(
     state.recorded.searches.push(body.clone());
     state.recorded.collections.push(collection);
     let limit = body.get("limit").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let result: Vec<Value> = state.points.iter().take(limit).cloned().collect();
+    let source = state.candidates.as_ref().unwrap_or(&state.points);
+    let result: Vec<Value> = source.iter().take(limit).cloned().collect();
     Json(json!({ "result": result, "status": "ok", "time": 0.0 }))
+}
+
+fn cosine(left: &[f64], right: &[f64]) -> f64 {
+    let dot: f64 = left.iter().zip(right).map(|(a, b)| a * b).sum();
+    let norm = |values: &[f64]| values.iter().map(|value| value * value).sum::<f64>().sqrt();
+    dot / (norm(left) * norm(right))
+}
+
+fn floats(value: &Value) -> Vec<f64> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_f64().unwrap())
+        .collect()
+}
+
+/// `/points/search/batch` restricted by `has_id`, ranked by cosine.
+async fn search_batch(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
+    let mut state = state.lock().unwrap();
+    state.recorded.batches.push(body.clone());
+    let mut results = Vec::new();
+    for search in body["searches"].as_array().unwrap() {
+        let query = floats(&search["vector"]);
+        let allowed: Vec<&str> = search["filter"]["must"][0]["has_id"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        let limit = search["limit"].as_u64().unwrap() as usize;
+        let mut hits: Vec<(f64, Value)> = state
+            .points
+            .iter()
+            .filter(|point| allowed.contains(&point["id"].as_str().unwrap()))
+            .map(|point| {
+                let score = cosine(&query, &floats(&point["vector"]));
+                let mut hit = point.clone();
+                hit["score"] = json!(score);
+                (score, hit)
+            })
+            .collect();
+        hits.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        hits.truncate(limit);
+        results.push(Value::Array(hits.into_iter().map(|(_, hit)| hit).collect()));
+    }
+    Json(json!({ "result": results, "status": "ok", "time": 0.0 }))
 }
 
 async fn scroll(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
@@ -97,9 +150,14 @@ struct Mock {
 
 impl Mock {
     fn start(points: Vec<Value>) -> Self {
+        Self::start_with(points, None)
+    }
+
+    fn start_with(points: Vec<Value>, candidates: Option<Vec<Value>>) -> Self {
         let state: Shared = Arc::new(Mutex::new(MockState {
             recorded: Recorded::default(),
             points,
+            candidates,
         }));
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -111,6 +169,10 @@ impl Mock {
             let app = Router::new()
                 .route("/collections/{collection}/points/search", post(search))
                 .route("/collections/{collection}/points/scroll", post(scroll))
+                .route(
+                    "/collections/{collection}/points/search/batch",
+                    post(search_batch),
+                )
                 .with_state(state.clone());
             let handle = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
@@ -265,11 +327,16 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
     // The 2022 edition is closed on this date. Qdrant has no window in its
     // payload, so both editions come back and the local filter keeps one.
     let query = [1.0f32, 0.0];
+    let retrieval_query = RetrievalQuery {
+        query_vector: Some(query.to_vec()),
+        ..Default::default()
+    };
     let snapshot = workspace
         .ann_snapshot(
             Date::parse("2021-06-01").unwrap(),
             0.0,
-            &[query.as_slice()],
+            &RetrievalOptions::default(),
+            &retrieval_query,
             2,
         )
         .unwrap();
@@ -309,6 +376,192 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
     );
     drop(recorded);
 
+    drop(workspace);
+    drop(mock);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// Qdrant point id of a logical id, as the store derives it.
+fn point_uuid(kind: &str, id: &str) -> String {
+    let hash = rustrag::ids::md5_hex(format!("{kind}:{id}").as_bytes());
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hash[0..8],
+        &hash[8..12],
+        &hash[12..16],
+        &hash[16..20],
+        &hash[20..32]
+    )
+}
+
+const RELATED: usize = 24;
+
+/// A workspace whose only candidate entity mentions `RELATED` chunks; the
+/// last chunk is the closest to the query `[1, 0]`, the first the farthest.
+fn hub_workspace(label: &str, collection: &str) -> (PathBuf, Vec<String>, Vec<Value>) {
+    let root = temp_root(label);
+    let mut workspace = Workspace::create(&root).unwrap();
+    for index in 0..RELATED {
+        index_document(
+            &mut workspace,
+            &format!("Раздел {index}. Требования к арматурной стали класса A{index}."),
+            &format!("doc-{index}.txt"),
+            DocumentMeta::default(),
+            &analyzer(),
+            &options(),
+        )
+        .unwrap();
+    }
+    let ids: Vec<String> = workspace
+        .chunks()
+        .iter()
+        .map(|chunk| chunk.id.clone())
+        .collect();
+    assert_eq!(ids.len(), RELATED, "expected one chunk per document");
+    workspace
+        .add_records(
+            vec![StoredEntity {
+                name: "арматурная сталь".into(),
+                entity_type: "material".into(),
+                source_ids: ids.clone(),
+                window: Window::default(),
+                ..StoredEntity::default()
+            }],
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    workspace.save().unwrap();
+    drop(workspace);
+
+    let meta_path = root.join("meta.json");
+    let mut meta: Value = serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+    meta["vector_store"] = json!("qdrant");
+    meta["vector_collection"] = json!(collection);
+    fs::write(&meta_path, serde_json::to_vec_pretty(&meta).unwrap()).unwrap();
+
+    let mut points = vec![json!({
+        "id": point_uuid("entity", "арматурная сталь"),
+        "score": 1.0,
+        "payload": { "rustrag": true, "id": "арматурная сталь", "kind": "entity", "ord": 0 },
+        "vector": [1.0, 0.0],
+    })];
+    for (index, id) in ids.iter().enumerate() {
+        let rank = (index + 1) as f64;
+        points.push(json!({
+            "id": point_uuid("chunk", id),
+            "payload": { "rustrag": true, "id": id, "kind": "chunk", "ord": index + 1 },
+            "vector": [rank, (RELATED + 1) as f64 - rank],
+        }));
+    }
+    (root, ids, points)
+}
+
+#[test]
+fn ann_related_chunks_follow_similarity_not_id_order() {
+    let collection = "rustrag_ann_related";
+    let (root, ids, points) = hub_workspace("related", collection);
+    // Qdrant returns the entity only: every related chunk must come from the
+    // restricted search, not from the candidate list.
+    let candidates = vec![points[0].clone()];
+    let mock = Mock::start_with(points, Some(candidates));
+    let config = VectorStoreConfig::new(&mock.address)
+        .with_collection(collection)
+        .with_ann(true)
+        .with_ann_limit(4);
+    let workspace = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
+
+    let options = RetrievalOptions {
+        mode: RetrievalMode::Local,
+        top_k: 5,
+        related_chunk_number: 1,
+        pick: ChunkPick::Vector,
+        ..Default::default()
+    };
+    let query = RetrievalQuery {
+        low_keywords: "арматурная сталь".into(),
+        low_vector: Some(vec![1.0, 0.0]),
+        query_vector: Some(vec![1.0, 0.0]),
+        ..Default::default()
+    };
+    let as_of = Date::parse("2024-01-01").unwrap();
+    let snapshot = workspace
+        .ann_snapshot(as_of, 0.0, &options, &query, 4)
+        .unwrap();
+    let result = workspace.retrieve_snapshot(&snapshot, &options, &query);
+    assert_eq!(result.entities.len(), 1);
+    let chosen: Vec<&str> = result
+        .chunks
+        .iter()
+        .map(|item| item.chunk.id.as_str())
+        .collect();
+    // One group, quota 1: the exact VECTOR pick is the most similar chunk,
+    // not the lexicographically first id and not a weighted fallback.
+    assert_eq!(chosen, vec![ids[RELATED - 1].as_str()]);
+    assert!(!result.chunks[0].chunk.content.is_empty());
+
+    let recorded = mock.state.lock().unwrap();
+    assert_eq!(recorded.recorded.batches.len(), 1);
+    let search = &recorded.recorded.batches[0]["searches"][0];
+    assert_eq!(
+        search["filter"]["must"][0]["has_id"]
+            .as_array()
+            .unwrap()
+            .len(),
+        RELATED
+    );
+    assert_eq!(search["params"]["exact"], json!(true));
+    // The quota plus the tie margin, not every related chunk.
+    assert_eq!(search["limit"], json!(17));
+    drop(recorded);
+    drop(workspace);
+    drop(mock);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn ann_weighted_pick_attaches_payloads_without_vector_fetch() {
+    let collection = "rustrag_ann_weighted";
+    let (root, ids, points) = hub_workspace("weighted", collection);
+    let candidates = vec![points[0].clone()];
+    let mock = Mock::start_with(points, Some(candidates));
+    let config = VectorStoreConfig::new(&mock.address)
+        .with_collection(collection)
+        .with_ann(true)
+        .with_ann_limit(4);
+    let workspace = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
+
+    let options = RetrievalOptions {
+        mode: RetrievalMode::Local,
+        top_k: 5,
+        related_chunk_number: 2,
+        pick: ChunkPick::Weighted,
+        ..Default::default()
+    };
+    let query = RetrievalQuery {
+        low_keywords: "арматурная сталь".into(),
+        low_vector: Some(vec![1.0, 0.0]),
+        query_vector: Some(vec![1.0, 0.0]),
+        ..Default::default()
+    };
+    let as_of = Date::parse("2024-01-01").unwrap();
+    let snapshot = workspace
+        .ann_snapshot(as_of, 0.0, &options, &query, 4)
+        .unwrap();
+    let result = workspace.retrieve_snapshot(&snapshot, &options, &query);
+    let chosen: Vec<&str> = result
+        .chunks
+        .iter()
+        .map(|item| item.chunk.id.as_str())
+        .collect();
+    // Weighted polling takes the group head in graph order, exactly like the
+    // exact path; the texts come from the workspace records.
+    assert_eq!(chosen, vec![ids[0].as_str(), ids[1].as_str()]);
+    assert!(result
+        .chunks
+        .iter()
+        .all(|item| !item.chunk.content.is_empty()));
+    assert!(mock.state.lock().unwrap().recorded.batches.is_empty());
     drop(workspace);
     drop(mock);
     let _ = fs::remove_dir_all(root);

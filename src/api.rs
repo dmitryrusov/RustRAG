@@ -1362,19 +1362,11 @@ fn query_view(
     };
     let threshold = request.threshold.unwrap_or(defaults.threshold);
     let snapshot = match workspace.ann_limit() {
-        Some(limit) => {
-            let candidates = [
-                retrieval_query.low_vector.as_deref(),
-                retrieval_query.high_vector.as_deref(),
-                retrieval_query.query_vector.as_deref(),
-            ];
-            let candidates: Vec<&[f32]> = candidates.into_iter().flatten().collect();
-            Arc::new(
-                workspace
-                    .ann_snapshot(date, threshold, &candidates, limit)
-                    .map_err(ApiError::from)?,
-            )
-        }
+        Some(limit) => Arc::new(
+            workspace
+                .ann_snapshot(date, threshold, &options, &retrieval_query, limit)
+                .map_err(ApiError::from)?,
+        ),
         None => state.snapshot(name, date, threshold, workspace),
     };
     let result = workspace.retrieve_snapshot(&snapshot, &options, &retrieval_query);

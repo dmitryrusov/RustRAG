@@ -33,6 +33,10 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const BATCH: usize = 256;
 /// Visible ids per filtered scroll; bounds the JSON request body.
 const FILTER_BATCH: usize = 2048;
+/// Point ids per `has_id` sub-search of [`Client::search_within`].
+const WITHIN_BATCH: usize = 4096;
+/// Sub-searches per `/points/search/batch` request.
+const WITHIN_SEARCHES: usize = 8;
 
 /// A writer thread plus the collection it owns.
 pub(super) fn spawn(
@@ -63,6 +67,14 @@ pub(super) enum Command {
         Vec<Vec<f32>>,
         usize,
         std::sync::mpsc::Sender<Result<Vec<Candidate>>>,
+    ),
+    /// Exact top points among the listed logical ids, with their vectors.
+    SearchWithin(
+        Vec<f32>,
+        VectorKind,
+        Vec<String>,
+        usize,
+        std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
     ),
     /// Replace every point; `None` means the workspace has no vectors.
     Save(
@@ -218,6 +230,71 @@ impl Client {
         }
         out.sort_by_key(|candidate| candidate.ord);
         Ok(out)
+    }
+
+    /// Exact top `limit` points of `kind` among the logical `ids`, by cosine
+    /// similarity to `vector`, with their vectors; best first.
+    ///
+    /// The point ids are derived from `(kind, id)`, so the restriction is a
+    /// `has_id` filter and needs no payload index. Large id sets are split into
+    /// batches sent in one `/points/search/batch` request each; the top of
+    /// the union is the top of the per-batch tops, so the result stays exact.
+    async fn search_within(
+        &self,
+        vector: &[f32],
+        kind: VectorKind,
+        ids: &[String],
+        limit: usize,
+    ) -> Result<Vec<VectorRecord>> {
+        if vector.is_empty() || ids.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut scored: Vec<(f64, VectorRecord)> = Vec::new();
+        for group in ids.chunks(WITHIN_BATCH * WITHIN_SEARCHES) {
+            let searches: Vec<Value> = group
+                .chunks(WITHIN_BATCH)
+                .map(|batch| {
+                    let points: Vec<String> = batch.iter().map(|id| point_id(kind, id)).collect();
+                    json!({
+                        "vector": vector,
+                        "limit": limit.min(batch.len()),
+                        "filter": { "must": [{ "has_id": points }] },
+                        "params": { "exact": true },
+                        "with_payload": ["id", "kind"],
+                        "with_vector": true,
+                    })
+                })
+                .collect();
+            let Some(response) = self
+                .post_optional(
+                    &self.collection_path("/points/search/batch"),
+                    json!({ "searches": searches }),
+                )
+                .await?
+            else {
+                return Ok(Vec::new());
+            };
+            let result = response
+                .get("result")
+                .and_then(Value::as_array)
+                .ok_or_else(|| Error::Message("qdrant: batch search has no result".into()))?;
+            for page in result {
+                let Some(page) = page.as_array() else {
+                    continue;
+                };
+                for point in page {
+                    let score = point.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+                    let (_, record) = decode_point(point, 0)?;
+                    if record.kind == kind {
+                        scored.push((score, record));
+                    }
+                }
+            }
+        }
+        // Stable sort: equal scores keep the request order (the caller's rank).
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored.truncate(limit);
+        Ok(scored.into_iter().map(|(_, record)| record).collect())
     }
 
     async fn save(&self, vectors: &[VectorRecord], dimension: Option<usize>) -> Result<()> {
@@ -583,6 +660,10 @@ fn worker(url: String, api_key: Option<String>, collection: String, rx: Receiver
             Command::SearchIds(vectors, limit, reply) => {
                 let _ = reply.send(runtime.block_on(client.search_ids(&vectors, limit)));
             }
+            Command::SearchWithin(vector, kind, ids, limit, reply) => {
+                let _ =
+                    reply.send(runtime.block_on(client.search_within(&vector, kind, &ids, limit)));
+            }
             Command::Save(vectors, dimension, reply) => {
                 let _ = reply.send(runtime.block_on(client.save(&vectors, dimension)));
             }
@@ -603,6 +684,9 @@ fn reject(command: Command, message: &str) {
             let _ = reply.send(Err(error()));
         }
         Command::SearchIds(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::SearchWithin(_, _, _, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::Save(_, _, reply) => {
@@ -708,44 +792,50 @@ fn vector_hash(record: &VectorRecord) -> String {
 fn decode_points(points: &[Value]) -> Result<Vec<(u64, VectorRecord)>> {
     let mut out = Vec::with_capacity(points.len());
     for point in points {
-        let payload = point.get("payload").cloned().unwrap_or(Value::Null);
-        let id = payload
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Message("qdrant: a point has no payload id".into()))?;
-        let kind = payload
-            .get("kind")
-            .and_then(Value::as_str)
-            .ok_or_else(|| Error::Message("qdrant: a point has no payload kind".into()))?;
-        let kind = kind_from_str(kind)?;
-        let ord = payload
-            .get("ord")
-            .and_then(Value::as_u64)
-            .unwrap_or(out.len() as u64);
-        let values = point
-            .get("vector")
-            .and_then(Value::as_array)
-            .ok_or_else(|| Error::Message("qdrant: a point has no unnamed vector".into()))?;
-        let mut vector = Vec::with_capacity(values.len());
-        for value in values {
-            vector.push(
-                value
-                    .as_f64()
-                    .ok_or_else(|| Error::Message("qdrant: vector value is not a number".into()))?
-                    as f32,
-            );
-        }
-        out.push((
-            ord,
-            VectorRecord {
-                kind,
-                id: id.to_string(),
-                vector,
-            },
-        ));
+        let decoded = decode_point(point, out.len() as u64)?;
+        out.push(decoded);
     }
     out.sort_by_key(|(ord, _)| *ord);
     Ok(out)
+}
+
+/// Decode one point with its vector; `fallback_ord` is used without `ord`.
+fn decode_point(point: &Value, fallback_ord: u64) -> Result<(u64, VectorRecord)> {
+    let payload = point.get("payload").unwrap_or(&Value::Null);
+    let id = payload
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Message("qdrant: a point has no payload id".into()))?;
+    let kind = payload
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or_else(|| Error::Message("qdrant: a point has no payload kind".into()))?;
+    let kind = kind_from_str(kind)?;
+    let ord = payload
+        .get("ord")
+        .and_then(Value::as_u64)
+        .unwrap_or(fallback_ord);
+    let values = point
+        .get("vector")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::Message("qdrant: a point has no unnamed vector".into()))?;
+    let mut vector = Vec::with_capacity(values.len());
+    for value in values {
+        vector.push(
+            value
+                .as_f64()
+                .ok_or_else(|| Error::Message("qdrant: vector value is not a number".into()))?
+                as f32,
+        );
+    }
+    Ok((
+        ord,
+        VectorRecord {
+            kind,
+            id: id.to_string(),
+            vector,
+        },
+    ))
 }
 
 /// Stable Qdrant point id for a logical vector id.

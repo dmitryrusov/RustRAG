@@ -648,18 +648,6 @@ fn ann_candidates_match_the_exact_ranking_and_filter_closed_editions() {
     let ann = Workspace::open_with_vectors(&root, Some(&ann_config)).unwrap();
     assert!(ann.vectors().is_empty(), "ANN open must not scroll vectors");
     assert_eq!(ann.ann_limit(), Some(3));
-    let ann_snapshot = ann
-        .ann_snapshot(as_of, 0.0, &[query.as_slice()], 3)
-        .unwrap();
-    let ann_hits = ann_snapshot.chunks.query(&query, 10);
-    let exact_ids: Vec<&str> = exact_hits
-        .iter()
-        .map(|hit| hit.payload.id.as_str())
-        .collect();
-    let ann_ids: Vec<&str> = ann_hits.iter().map(|hit| hit.payload.id.as_str()).collect();
-    assert_eq!(ann_ids, exact_ids);
-    assert!(!ann_ids.contains(&ids[0].as_str()));
-
     // The retrieval contract is the same: naive mode ranks the same chunks.
     let options = RetrievalOptions {
         mode: RetrievalMode::Naive,
@@ -671,6 +659,18 @@ fn ann_candidates_match_the_exact_ranking_and_filter_closed_editions() {
         query_vector: Some(query.to_vec()),
         ..Default::default()
     };
+    let ann_snapshot = ann
+        .ann_snapshot(as_of, 0.0, &options, &retrieval_query, 3)
+        .unwrap();
+    let ann_hits = ann_snapshot.chunks.query(&query, 10);
+    let exact_ids: Vec<&str> = exact_hits
+        .iter()
+        .map(|hit| hit.payload.id.as_str())
+        .collect();
+    let ann_ids: Vec<&str> = ann_hits.iter().map(|hit| hit.payload.id.as_str()).collect();
+    assert_eq!(ann_ids, exact_ids);
+    assert!(!ann_ids.contains(&ids[0].as_str()));
+
     let exact_result = exact.retrieve(&options, &retrieval_query, as_of, 0.0);
     let ann_result = ann.retrieve_snapshot(&ann_snapshot, &options, &retrieval_query);
     let exact_result_ids: Vec<&str> = exact_result

@@ -766,19 +766,11 @@ fn prepare_retrieval(
             query_vector: Some(vector),
         };
         let snapshot = match workspace.ann_limit() {
-            Some(limit) => {
-                let candidates = [
-                    retrieval_query.low_vector.as_deref(),
-                    retrieval_query.high_vector.as_deref(),
-                    retrieval_query.query_vector.as_deref(),
-                ];
-                let candidates: Vec<&[f32]> = candidates.into_iter().flatten().collect();
-                Arc::new(
-                    workspace
-                        .ann_snapshot(as_of, 0.0, &candidates, limit)
-                        .map_err(ApiError::from)?,
-                )
-            }
+            Some(limit) => Arc::new(
+                workspace
+                    .ann_snapshot(as_of, 0.0, &options, &retrieval_query, limit)
+                    .map_err(ApiError::from)?,
+            ),
             None => state.snapshot(name, as_of, 0.0, workspace),
         };
         let retrieved = workspace.retrieve_snapshot(&snapshot, &options, &retrieval_query);

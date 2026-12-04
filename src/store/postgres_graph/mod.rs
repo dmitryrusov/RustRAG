@@ -44,6 +44,12 @@ enum Command {
         Option<Date>,
         Sender<Result<Vec<StoredRelation>>>,
     ),
+    /// Relations between the listed endpoint pairs, in either direction.
+    LoadPairs(
+        Vec<(String, String)>,
+        Option<Date>,
+        Sender<Result<Vec<StoredRelation>>>,
+    ),
     /// Best-connected entities and their incident edges, for the UI graph.
     TopGraph(
         usize,
@@ -136,6 +142,16 @@ impl PgGraphStore {
     ) -> Result<Vec<StoredRelation>> {
         let names = names.to_vec();
         self.ask(|reply| Command::LoadIncident(names, as_of, reply))
+    }
+
+    /// Read the relations between the listed endpoint pairs (either direction).
+    pub(super) fn load_pairs(
+        &self,
+        pairs: &[(String, String)],
+        as_of: Option<Date>,
+    ) -> Result<Vec<StoredRelation>> {
+        let pairs = pairs.to_vec();
+        self.ask(|reply| Command::LoadPairs(pairs, as_of, reply))
     }
 
     /// Best-connected entities and their incident edges.

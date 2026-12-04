@@ -287,6 +287,7 @@ pub struct VectorIndex<T> {
     items: Vec<VectorItem<T>>,
     positions: HashMap<String, usize>,
     threshold: f32,
+    partial: bool,
 }
 
 impl<T: Clone> VectorIndex<T> {
@@ -296,7 +297,30 @@ impl<T: Clone> VectorIndex<T> {
             items: Vec::new(),
             positions: HashMap::new(),
             threshold,
+            partial: false,
         }
+    }
+
+    /// Declare that the index holds vectors for a pre-ranked subset only.
+    ///
+    /// The candidate-scoped (ANN) snapshot fetches, for KG-related chunks,
+    /// only the vectors that can win the similarity pick; the other related
+    /// chunks are present as payloads with an empty vector. In a partial index
+    /// a missing vector means "ranked below the fetched ones", not "store
+    /// mismatch", so [`vector_map`](Self::vector_map) skips it instead of
+    /// disabling VECTOR selection for the whole group list.
+    pub fn mark_partial(&mut self) {
+        self.partial = true;
+    }
+
+    /// Whether [`mark_partial`](Self::mark_partial) was called.
+    pub fn is_partial(&self) -> bool {
+        self.partial
+    }
+
+    /// True when an item with this id is stored (with or without a vector).
+    pub fn contains(&self, id: &str) -> bool {
+        self.positions.contains_key(id)
     }
 
     /// Number of stored vectors.
@@ -333,11 +357,23 @@ impl<T: Clone> VectorIndex<T> {
     /// `pick_by_vector_similarity` aborts and falls back to weighted polling when
     /// a referenced chunk has no vector, so the distinction between "empty" and
     /// "incomplete" must survive.
+    ///
+    /// A [partial](Self::mark_partial) index returns the vectors it has and
+    /// omits ids that are missing or stored without a vector.
     pub fn vector_map(&self, ids: &[String]) -> Option<HashMap<String, Vec<f32>>> {
         let mut out = HashMap::with_capacity(ids.len());
         for id in ids {
-            let &position = self.positions.get(id)?;
-            out.insert(id.clone(), self.items[position].vector.clone());
+            match self.positions.get(id) {
+                Some(&position) => {
+                    let vector = &self.items[position].vector;
+                    if self.partial && vector.is_empty() {
+                        continue;
+                    }
+                    out.insert(id.clone(), vector.clone());
+                }
+                None if self.partial => {}
+                None => return None,
+            }
         }
         Some(out)
     }
