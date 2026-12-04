@@ -244,6 +244,20 @@ All notable changes to RustRAG are documented here.
   deleted. The old statement checked every name and, on a freshly written
   graph without statistics, ran as a nested loop over all edges.
 
+### Login
+
+- The PBKDF2 hash of a login (about 100 ms) runs on the blocking pool, two at a
+  time, and outside the lock of the user list; creating a user and changing a
+  password hash before taking that lock. A batch of wrong passwords no longer
+  stops the request workers, and `/health` keeps answering.
+- An unknown or disabled user is checked against a dummy hash of the same cost,
+  so the answer does not come faster than for a known name.
+- Failed logins are limited: 10 at once for a username and for a client address,
+  one more every 6 s; the success of a login gives its token back. The limit
+  answers 429 with `Retry-After`. The server now provides the client address
+  to the handler (`ConnectInfo`); behind a proxy or a Docker port mapping every
+  client has the address of the proxy, and the username limit still applies.
+
 ### Chunk import
 
 - `POST /workspaces/{name}/chunks` accepts `replace: true`: the request is the

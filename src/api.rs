@@ -47,6 +47,7 @@ mod cache;
 mod compat;
 mod error;
 mod jobs;
+mod limiter;
 mod readonly;
 mod settings;
 mod users;
@@ -104,6 +105,8 @@ pub struct AppState {
     pub(crate) settings: settings::SharedSettings,
     /// Users for the admin page.
     pub(crate) users: users::SharedUsers,
+    /// Failed-login limit by username and client address.
+    pub(crate) login_limiter: Arc<limiter::AttemptLimiter>,
     /// Background indexing queue and its counters.
     pub(crate) pipeline: Arc<jobs::PipelineQueue>,
     /// Optional DOCX/PDF parser configuration.
@@ -177,6 +180,10 @@ impl AppState {
             users: Arc::new(std::sync::RwLock::new(users::UserStore::load(
                 std::path::PathBuf::from("users.json"),
             ))),
+            login_limiter: Arc::new(limiter::AttemptLimiter::new(
+                10,
+                std::time::Duration::from_secs(6),
+            )),
             pipeline: Arc::new(jobs::PipelineQueue::new()),
             parser: Arc::new(crate::parse::ParserConfig::default()),
             reranker: None,
@@ -256,6 +263,13 @@ impl AppState {
             .read()
             .map(|store| store.get().query.clone())
             .unwrap_or_default()
+    }
+
+    /// Allow `attempts` failed logins at once for a username or an address and
+    /// one more every `refill` (10 and 6 s by default).
+    pub fn with_login_limit(mut self, attempts: u32, refill: std::time::Duration) -> Self {
+        self.login_limiter = Arc::new(limiter::AttemptLimiter::new(attempts, refill));
+        self
     }
 
     /// Load the admin-page settings and users from `data_dir`.
@@ -727,9 +741,12 @@ pub async fn serve_until(
     let release = Arc::new(tokio::sync::Notify::new());
     let gate = release.clone();
     let mut server = Box::pin(
-        axum::serve(listener, router(state))
-            .with_graceful_shutdown(async move { gate.notified().await })
-            .into_future(),
+        axum::serve(
+            listener,
+            router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .with_graceful_shutdown(async move { gate.notified().await })
+        .into_future(),
     );
     let grace = shutdown_grace();
     tokio::select! {

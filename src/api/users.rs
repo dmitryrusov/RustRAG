@@ -135,15 +135,21 @@ impl UserStore {
     }
 
     /// Create a user and persist the list.
+    #[cfg(test)]
     pub fn create(&mut self, username: &str, password: &str, role: Role) -> Result<()> {
-        validate_username(username)?;
         validate_password(password)?;
+        self.create_hashed(username, hash_password(password)?, role)
+    }
+
+    /// Create a user from a hash made by [`hash_new_password`] and persist.
+    pub fn create_hashed(&mut self, username: &str, hash: String, role: Role) -> Result<()> {
+        validate_username(username)?;
         if self.users.iter().any(|user| user.username == username) {
             return Err(Error::Message(format!("user {username} already exists")));
         }
         self.users.push(User {
             username: username.to_string(),
-            password: hash_password(password)?,
+            password: hash,
             role,
             disabled: false,
             created_at: now(),
@@ -172,27 +178,35 @@ impl UserStore {
         Ok(true)
     }
 
-    /// Replace a password and persist.
-    pub fn set_password(&mut self, username: &str, password: &str) -> Result<bool> {
-        validate_password(password)?;
+    /// Replace a password with a hash made by [`hash_new_password`] and persist.
+    pub fn set_password_hash(&mut self, username: &str, hash: String) -> Result<bool> {
         let Some(user) = self.users.iter_mut().find(|user| user.username == username) else {
             return Ok(false);
         };
-        user.password = hash_password(password)?;
+        user.password = hash;
         self.save()?;
         Ok(true)
     }
 
     /// Role of an enabled user with a matching password.
+    #[cfg(test)]
     pub fn verify(&self, username: &str, password: &str) -> Option<Role> {
-        let user = self
+        let (role, hash) = self.login_material(username);
+        role.filter(|_| verify_password(password, &hash))
+    }
+
+    /// What a login needs, taken under the lock so the hash can be computed
+    /// outside it: the role of an enabled user and the stored hash. For an
+    /// unknown or disabled name the hash is a fixed dummy of the same cost, so
+    /// the answer does not take less time for a name that does not exist.
+    pub fn login_material(&self, username: &str) -> (Option<Role>, String) {
+        match self
             .users
             .iter()
-            .find(|user| user.username == username && !user.disabled)?;
-        if verify_password(password, &user.password) {
-            Some(user.role)
-        } else {
-            None
+            .find(|user| user.username == username && !user.disabled)
+        {
+            Some(user) => (Some(user.role), user.password.clone()),
+            None => (None, dummy_hash().to_string()),
         }
     }
 
@@ -230,7 +244,7 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
-fn validate_username(username: &str) -> Result<()> {
+pub(crate) fn validate_username(username: &str) -> Result<()> {
     let valid = (3..=32).contains(&username.len())
         && username.chars().all(|ch| {
             ch.is_ascii_lowercase() || ch.is_ascii_digit() || matches!(ch, '.' | '_' | '-')
@@ -252,7 +266,26 @@ fn validate_password(password: &str) -> Result<()> {
     Ok(())
 }
 
-fn hash_password(password: &str) -> Result<String> {
+fn dummy_hash() -> &'static str {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| hash_password("rustrag dummy password").unwrap_or_default())
+}
+
+/// Validate a new password and hash it. Costs ~100 ms: run it on the blocking
+/// pool, outside the user-list lock.
+pub(crate) fn hash_new_password(password: &str) -> Result<String> {
+    validate_password(password)?;
+    hash_password(password)
+}
+
+/// [`hash_new_password`] on the blocking pool.
+pub(crate) async fn hash_blocking(password: String) -> Result<String> {
+    tokio::task::spawn_blocking(move || hash_new_password(&password))
+        .await
+        .map_err(|error| Error::Message(format!("password hashing failed: {error}")))?
+}
+
+pub(crate) fn hash_password(password: &str) -> Result<String> {
     let mut salt = [0u8; SALT];
     getrandom::getrandom(&mut salt)
         .map_err(|error| Error::Message(format!("cannot read random bytes: {error}")))?;
@@ -264,7 +297,7 @@ fn hash_password(password: &str) -> Result<String> {
     ))
 }
 
-fn verify_password(password: &str, stored: &str) -> bool {
+pub(crate) fn verify_password(password: &str, stored: &str) -> bool {
     let mut parts = stored.split('$');
     let (Some(prefix), Some(iterations), Some(salt), Some(hash), None) = (
         parts.next(),

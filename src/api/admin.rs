@@ -121,12 +121,17 @@ pub(super) async fn create_user(
     super::auth::require_admin(&state, &headers)?;
     let role = Role::parse(&request.role)
         .ok_or_else(|| ApiError::bad_request("role must be admin or viewer"))?;
+    super::users::validate_username(&request.username)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let hash = super::users::hash_blocking(request.password)
+        .await
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
     let mut store = state
         .users
         .write()
         .map_err(|_| ApiError::internal("users lock is poisoned"))?;
     store
-        .create(&request.username, &request.password, role)
+        .create_hashed(&request.username, hash, role)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(Json(json!({ "users": store.list() })))
 }
@@ -139,14 +144,22 @@ pub(super) async fn update_user(
     Json(request): Json<UpdateUser>,
 ) -> Result<Json<Value>, ApiError> {
     super::auth::require_admin(&state, &headers)?;
+    let hash = match request.password.clone() {
+        Some(password) => Some(
+            super::users::hash_blocking(password)
+                .await
+                .map_err(|error| ApiError::bad_request(error.to_string()))?,
+        ),
+        None => None,
+    };
     let mut store = state
         .users
         .write()
         .map_err(|_| ApiError::internal("users lock is poisoned"))?;
     let mut found = false;
-    if let Some(password) = &request.password {
+    if let Some(hash) = hash {
         found |= store
-            .set_password(&username, password)
+            .set_password_hash(&username, hash)
             .map_err(|error| ApiError::bad_request(error.to_string()))?;
     }
     if let Some(disabled) = request.disabled {

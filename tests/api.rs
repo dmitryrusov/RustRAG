@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -1444,5 +1444,89 @@ async fn file_workspace_info_reads_meta_json() {
     assert_eq!(info["documents"], 1, "{info}");
     assert_eq!(info["chunks"], 1, "{info}");
 
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn failed_logins_are_limited_and_do_not_block_the_server() {
+    let root = temp_workspace("login-limit");
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let state = AppState::new(registry, Analyzer::new(Lemmatizer::new(None)))
+        .with_default_workspace("demo")
+        .with_admin(&root)
+        .with_login_limit(3, Duration::from_secs(60))
+        .with_api_token(Some(API_TOKEN.to_string()))
+        .unwrap();
+    let app = router(state);
+    let admin = bearer(API_TOKEN);
+    let admin = [(admin.0, admin.1.as_str())];
+    for name in ["reader", "writer"] {
+        let (status, body, _) = call_with_headers(
+            &app,
+            "POST",
+            "/admin/users",
+            &admin,
+            Some((
+                "application/json",
+                json!({"username": name, "password": "secret123", "role": "viewer"}).to_string(),
+            )),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let login = |app: Router, name: String, password: &'static str| async move {
+        call_with_headers(
+            &app,
+            "POST",
+            "/login",
+            &[],
+            Some((
+                "application/json",
+                json!({"username": name, "password": password}).to_string(),
+            )),
+        )
+        .await
+    };
+
+    // Hashing runs off the request workers: while a batch of wrong passwords
+    // is being hashed, the server still answers.
+    let guesses: Vec<_> = (0..6)
+        .map(|index| tokio::spawn(login(app.clone(), format!("ghost{index}"), "wrong-pass")))
+        .collect();
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    let (status, _, _) = call_with_headers(&app, "GET", "/health", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !guesses.last().unwrap().is_finished(),
+        "the guesses finished before /health was answered"
+    );
+    for guess in guesses {
+        assert_eq!(guess.await.unwrap().0, StatusCode::UNAUTHORIZED);
+    }
+
+    // An unknown name costs as much as a known one.
+    let started = std::time::Instant::now();
+    login(app.clone(), "reader".into(), "wrong-pass").await;
+    let known = started.elapsed();
+    let started = std::time::Instant::now();
+    login(app.clone(), "nobody".into(), "wrong-pass").await;
+    let unknown = started.elapsed();
+    assert!(unknown * 3 > known, "known {known:?}, unknown {unknown:?}");
+
+    // Three failures for one name (one is spent) lock it for a while.
+    for _ in 0..2 {
+        assert_eq!(
+            login(app.clone(), "reader".into(), "wrong-pass").await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let (status, _, headers) = login(app.clone(), "reader".into(), "secret123").await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(headers.get(header::RETRY_AFTER).is_some());
+    let (status, _, _) = login(app.clone(), "writer".into(), "secret123").await;
+    assert_eq!(status, StatusCode::OK);
     let _ = fs::remove_dir_all(&root);
 }

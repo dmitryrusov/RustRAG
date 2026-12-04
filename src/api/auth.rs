@@ -516,10 +516,29 @@ pub(super) fn is_admin(state: &AppState, headers: &HeaderMap) -> bool {
         && principal(state, headers).is_some_and(|principal| principal.role == Role::Admin)
 }
 
+/// Password hashes computed at the same time by logins.
+static HASH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
 /// Log in a named user. `None` when the name or password does not match.
-pub(super) fn login_user(state: &AppState, username: &str, password: &str) -> Option<Response> {
+pub(super) async fn login_user(
+    state: &AppState,
+    username: &str,
+    password: &str,
+) -> Option<Response> {
     let auth = state.auth.as_deref()?;
-    let role = state.users.read().ok()?.verify(username, password)?;
+    let (role, hash) = {
+        let users = state.users.read().ok()?;
+        users.login_material(username)
+    };
+    // The hash costs ~100 ms of CPU: it runs on the blocking pool, a few at a
+    // time, so parallel guesses cannot starve the request workers.
+    let _slot = HASH_SLOTS.acquire().await.ok()?;
+    let password = password.to_string();
+    let verified =
+        tokio::task::spawn_blocking(move || crate::api::users::verify_password(&password, &hash))
+            .await
+            .ok()?;
+    let role = role.filter(|_| verified)?;
     let now = unix_now();
     let token = auth.issue_for(username, role, now);
     let cookie =

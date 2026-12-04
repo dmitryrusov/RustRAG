@@ -19,7 +19,7 @@ mod query;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::header::VARY;
+use axum::http::header::{self, VARY};
 use axum::http::HeaderMap;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -346,22 +346,58 @@ async fn login(State(state): State<AppState>, request: Request) -> Response {
     if state.auth.is_none() {
         return auth::login_response(&state, "");
     }
+    let address = request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0);
     let body = match axum::body::to_bytes(request.into_body(), 64 * 1024).await {
         Ok(body) => body,
         Err(_) => return ApiError::bad_request("login body is too large").into_response(),
     };
     let (username, credential) = login_credentials(&body);
-    if let Some(username) = username {
-        if username != "api" {
-            if let Some(response) = auth::login_user(&state, &username, &credential) {
-                return response;
+    let mut keys = Vec::new();
+    if let Some(username) = &username {
+        keys.push(format!("user:{}", username.to_lowercase()));
+    }
+    if let Some(address) = address {
+        keys.push(format!("ip:{}", address.ip()));
+    }
+    if let Err(wait) = state
+        .login_limiter
+        .acquire(&keys, std::time::Instant::now())
+    {
+        return too_many_attempts(wait);
+    }
+    let response = 'attempt: {
+        if let Some(username) = &username {
+            if username != "api" {
+                if let Some(response) = auth::login_user(&state, username, &credential).await {
+                    break 'attempt response;
+                }
             }
         }
+        match credential.is_empty() {
+            false => auth::login_response(&state, &credential),
+            true => ApiError::unauthorized("credential is required").into_response(),
+        }
+    };
+    if response.status().is_success() {
+        state.login_limiter.refund(&keys);
     }
-    match credential.is_empty() {
-        false => auth::login_response(&state, &credential),
-        true => ApiError::unauthorized("credential is required").into_response(),
+    response
+}
+
+fn too_many_attempts(wait: std::time::Duration) -> Response {
+    let seconds = wait.as_secs() + 1;
+    let mut response = (
+        axum::http::StatusCode::TOO_MANY_REQUESTS,
+        Json(json!({"error": "too many failed logins; try again later"})),
+    )
+        .into_response();
+    if let Ok(value) = header::HeaderValue::from_str(&seconds.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
     }
+    response
 }
 
 /// Pull the optional username and the password/API key out of a login body.
