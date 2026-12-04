@@ -78,14 +78,14 @@ pub(super) fn spawn(
     config: &VectorStoreConfig,
     collection: &str,
     rx: Receiver<Command>,
-) -> std::thread::JoinHandle<()> {
+) -> Result<std::thread::JoinHandle<()>> {
     let url = config.url.clone();
     let api_key = config.api_key.clone();
     let collection = collection.to_string();
     std::thread::Builder::new()
         .name("rustrag-qdrant-store".into())
         .spawn(move || worker(url, api_key, collection, rx))
-        .expect("spawning the Qdrant store thread")
+        .map_err(|error| Error::Message(format!("cannot start the Qdrant thread: {error}")))
 }
 
 /// Commands accepted by the writer thread.

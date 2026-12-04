@@ -213,7 +213,7 @@ impl QdrantStore {
         }
         validate_collection(collection)?;
         let (tx, rx) = mpsc::channel();
-        let thread = client::spawn(config, collection, rx);
+        let thread = client::spawn(config, collection, rx)?;
         Ok(Self {
             collection: collection.to_string(),
             location: format!("{}#{}", client::redact_url(&config.url), collection),

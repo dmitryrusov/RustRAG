@@ -46,6 +46,7 @@ mod auth;
 mod cache;
 mod compat;
 mod error;
+mod fileio;
 mod jobs;
 mod limiter;
 mod readonly;

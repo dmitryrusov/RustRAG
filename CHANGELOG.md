@@ -244,6 +244,27 @@ All notable changes to RustRAG are documented here.
   deleted. The old statement checked every name and, on a freshly written
   graph without statistics, ran as a nested loop over all edges.
 
+### Small fixes
+
+- The reranker takes at most 256 candidates per call. With more candidates the
+  scores no longer matched the chunks and the reranking was silently skipped;
+  the scored chunks are now reordered and the rest follow in their order.
+- The multipart request to the parser sidecar replaces control characters,
+  quotes and backslashes in the file name, so a name cannot add a header or a
+  part. The sidecar client is built once instead of per document.
+- Calls to one LLM provider share a limit of requests in flight
+  (`RUSTRAG_LLM_MAX_INFLIGHT`, 32): indexing, answers, fact checks and judges
+  queue on it instead of opening a connection each.
+- `users.json` and `settings.json` are written under a lock file through a
+  temporary file of the writing process. A user change reads the list from disk
+  first, so processes over the same data directory no longer undo each other's
+  changes. The admin page escapes user names and server values, and a user name
+  that the API could not have created is ignored when the list is loaded.
+- The WebUI assets are served from shared bytes instead of a copy per request.
+- The graph adds a neighbour without scanning the list (it was quadratic in the
+  degree of a hub); `read_jsonl` and `write_jsonl` stream instead of holding the
+  whole file; a failed start of the Qdrant thread is an error instead of a panic.
+
 ### All dates
 
 - `all_dates` on `/workspaces/{name}/query` now means every edition for the

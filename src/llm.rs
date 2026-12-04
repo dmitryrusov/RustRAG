@@ -658,6 +658,8 @@ pub struct ChatOverrides {
 pub struct ChatClient {
     config: LlmConfig,
     http: reqwest::Client,
+    /// Requests in flight at once, shared by every clone of the client.
+    slots: std::sync::Arc<tokio::sync::Semaphore>,
 }
 
 /// Text received before a streaming error, or a complete stream.
@@ -670,6 +672,17 @@ pub struct StreamedAnswer {
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Calls to one provider at once (`RUSTRAG_LLM_MAX_INFLIGHT`, 32): indexing,
+/// answers, fact checks and judges share it, so a burst of requests queues
+/// here instead of opening one connection each.
+fn max_in_flight() -> usize {
+    std::env::var("RUSTRAG_LLM_MAX_INFLIGHT")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| (1..=4096).contains(value))
+        .unwrap_or(32)
+}
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Seconds the provider asked to wait (`Retry-After`), if given as a number.
@@ -736,7 +749,19 @@ impl ChatClient {
             .read_timeout(timeout)
             .build()
             .map_err(|error| Error::Message(format!("cannot build HTTP client: {error}")))?;
-        Ok(Self { config, http })
+        let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(max_in_flight()));
+        Ok(Self {
+            config,
+            http,
+            slots,
+        })
+    }
+
+    /// Allow at most `limit` calls at once (tests; the default comes from the
+    /// environment).
+    pub fn with_max_in_flight(mut self, limit: usize) -> Self {
+        self.slots = std::sync::Arc::new(tokio::sync::Semaphore::new(limit.max(1)));
+        self
     }
 
     fn total_timeout(&self) -> Duration {
@@ -802,6 +827,7 @@ impl ChatClient {
             if attempt > 0 {
                 tokio::time::sleep(retry_delay(attempt, retry_after.take())).await;
             }
+            let _slot = self.slots.acquire().await;
             let timeout = self.total_timeout();
             let response = match &bedrock_body {
                 Some(bytes) => {
@@ -917,6 +943,7 @@ impl ChatClient {
             if attempt > 0 {
                 tokio::time::sleep(retry_delay(attempt, retry_after.take())).await;
             }
+            let _slot = self.slots.acquire().await;
             let mut request = self.http.post(self.config.endpoint(true)).json(&body);
             request = self.config.authorize(request);
             let response = match request.send().await {

@@ -264,8 +264,12 @@ impl fmt::Debug for Reranker {
 ///
 /// Sorting is stable on ties (original order wins) and `min_score` drops
 /// low-relevance candidates. `tracking` is pruned to the chunks that survive.
+///
+/// `scores` cover the first chunks, in order: a provider takes at most
+/// [`MAX_DOCUMENTS`] documents per call. Chunks past the scored ones were never
+/// judged, so they keep their order and follow the scored ones.
 pub fn apply(result: &mut RetrievalResult, scores: &[f64], keep: usize, min_score: f64) {
-    if scores.len() != result.chunks.len() {
+    if scores.len() > result.chunks.len() {
         return;
     }
     let mut ranked: Vec<(usize, f64)> = scores.iter().copied().enumerate().collect();
@@ -276,6 +280,7 @@ pub fn apply(result: &mut RetrievalResult, scores: &[f64], keep: usize, min_scor
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| left_index.cmp(right_index))
     });
+    ranked.extend((scores.len()..result.chunks.len()).map(|index| (index, f64::NEG_INFINITY)));
     ranked.truncate(keep.max(1));
     let mut chunks = Vec::with_capacity(ranked.len());
     for (index, _) in &ranked {
@@ -350,10 +355,34 @@ mod tests {
     }
 
     #[test]
-    fn a_short_score_list_is_ignored() {
-        let mut value = result(&["a", "b"]);
-        apply(&mut value, &[1.0], 2, 0.0);
-        assert_eq!(value.chunks.len(), 2);
+    fn chunks_past_the_scored_window_follow_in_order() {
+        let ids: Vec<String> = (0..MAX_DOCUMENTS + 4)
+            .map(|index| format!("c{index}"))
+            .collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let mut scores = vec![0.1; MAX_DOCUMENTS];
+        scores[MAX_DOCUMENTS - 1] = 0.9;
+        let mut value = result(&refs);
+        apply(&mut value, &scores, MAX_DOCUMENTS + 4, 0.0);
+        assert_eq!(value.chunks.len(), MAX_DOCUMENTS + 4);
+        assert_eq!(value.chunks[0].chunk.id, format!("c{}", MAX_DOCUMENTS - 1));
+        assert_eq!(value.chunks[1].chunk.id, "c0");
+        let tail: Vec<&str> = value.chunks[MAX_DOCUMENTS..]
+            .iter()
+            .map(|chunk| chunk.chunk.id.as_str())
+            .collect();
+        assert_eq!(
+            tail,
+            [
+                format!("c{}", MAX_DOCUMENTS),
+                format!("c{}", MAX_DOCUMENTS + 1),
+                format!("c{}", MAX_DOCUMENTS + 2),
+                format!("c{}", MAX_DOCUMENTS + 3)
+            ]
+        );
+        // More scores than chunks cannot be matched and are ignored.
+        let mut value = result(&["a"]);
+        apply(&mut value, &[0.1, 0.9], 1, 0.0);
         assert_eq!(value.chunks[0].chunk.id, "a");
     }
 }

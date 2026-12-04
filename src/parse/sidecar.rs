@@ -154,10 +154,7 @@ impl ParserConfig {
         let Some(base) = self.url.as_deref() else {
             return Err("no parser sidecar is configured (RUSTRAG_PARSER_URL)".into());
         };
-        let client = reqwest::Client::builder()
-            .timeout(self.timeout)
-            .build()
-            .map_err(|error| format!("cannot build the parser HTTP client: {error}"))?;
+        let client = http_client()?;
         let boundary = format!(
             "rustrag-{}",
             std::time::SystemTime::now()
@@ -186,6 +183,7 @@ impl ParserConfig {
         let url = format!("{base}{path}");
         let mut request = client
             .post(&url)
+            .timeout(self.timeout)
             .header(
                 reqwest::header::CONTENT_TYPE,
                 format!("multipart/form-data; boundary={boundary}"),
@@ -234,13 +232,42 @@ impl ParserConfig {
     }
 }
 
+/// One client (and its connection pool) for every conversion; the timeout is
+/// set per request.
+fn http_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .build()
+                .map_err(|error| format!("cannot build the parser HTTP client: {error}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// A file name that cannot end the header line or its quotes.
+fn header_safe(filename: &str) -> String {
+    filename
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '"' | '\\') {
+                '_'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
 fn multipart(boundary: &str, filename: &str, bytes: &[u8], form: &[(&str, &str)]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len() + 1024);
     out.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
     out.extend_from_slice(
         format!(
             "Content-Disposition: form-data; name=\"files\"; filename=\"{}\"\r\n",
-            filename.replace('"', "_")
+            header_safe(filename)
         )
         .as_bytes(),
     );
@@ -335,5 +362,22 @@ mod tests {
             "текст"
         );
         assert!(markdown_from_json(r#"{"status":"success"}"#.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn a_file_name_cannot_inject_a_header_or_a_part() {
+        let body = multipart(
+            "b",
+            "a.pdf\"\r\nContent-Type: text/html\r\n\r\n<x>\\",
+            b"data",
+            &[],
+        );
+        let text = String::from_utf8_lossy(&body);
+        let header = text.lines().nth(1).unwrap();
+        assert_eq!(
+            header,
+            "Content-Disposition: form-data; name=\"files\"; filename=\"a.pdf___Content-Type: text/html____<x>_\""
+        );
+        assert_eq!(text.matches("Content-Type").count(), 2, "{text}");
     }
 }

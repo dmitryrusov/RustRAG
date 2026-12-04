@@ -1869,3 +1869,23 @@ async fn retry_after_delays_the_next_attempt() {
     assert!(times[1] - times[0] >= Duration::from_millis(990));
     server.abort();
 }
+
+#[tokio::test]
+async fn calls_to_one_provider_share_a_limit_of_requests_in_flight() {
+    let mock = Mock::concurrent("ответ", 150);
+    let (base_url, server) = spawn_mock(mock.clone()).await;
+    let client = ChatClient::new(LlmConfig::new(base_url, "m"))
+        .unwrap()
+        .with_max_in_flight(2);
+    let calls: Vec<_> = (0..6)
+        .map(|_| {
+            let client = client.clone();
+            tokio::spawn(async move { client.complete("sys", "q").await.unwrap() })
+        })
+        .collect();
+    for call in calls {
+        call.await.unwrap();
+    }
+    assert_eq!(mock.peak.load(Ordering::SeqCst), 2);
+    server.abort();
+}

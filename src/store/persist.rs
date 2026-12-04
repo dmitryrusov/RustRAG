@@ -25,9 +25,12 @@ pub(super) fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Ve
 
 /// Read a JSONL file that must exist.
 pub(super) fn read_jsonl_required<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>> {
-    let text = fs::read_to_string(path).map_err(|error| missing(path, error))?;
+    // Line by line: the file (hundreds of MB for a large corpus) is not held
+    // in memory next to the records parsed from it.
+    let file = fs::File::open(path).map_err(|error| missing(path, error))?;
     let mut out = Vec::new();
-    for (number, line) in text.lines().enumerate() {
+    for (number, line) in std::io::BufRead::lines(std::io::BufReader::new(file)).enumerate() {
+        let line = line?;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -40,12 +43,13 @@ pub(super) fn read_jsonl_required<T: for<'de> Deserialize<'de>>(path: &Path) -> 
 }
 
 pub(super) fn write_jsonl<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
-    let mut body = String::new();
-    for row in rows {
-        body.push_str(&serde_json::to_string(row)?);
-        body.push('\n');
-    }
-    write_atomic(path, body.as_bytes())
+    write_atomic_with(path, |writer| {
+        for row in rows {
+            serde_json::to_writer(&mut *writer, row)?;
+            writer.write_all(b"\n")?;
+        }
+        Ok(())
+    })
 }
 
 /// Name a missing record file in the error.
@@ -58,14 +62,26 @@ fn missing(path: &Path, error: std::io::Error) -> Error {
 }
 
 pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_with(path, |writer| Ok(writer.write_all(bytes)?))
+}
+
+/// [`write_atomic`] for content produced piece by piece, without building it
+/// in memory first.
+pub(super) fn write_atomic_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::io::BufWriter<fs::File>) -> Result<()>,
+) -> Result<()> {
     // `rename` replaces the target on both Unix and Windows, so a reader sees
     // either the old file or the new one, never a missing or partial file.
     // The data reaches the disk before the rename and the rename before the
     // return: after a power loss the name never points at an empty file.
     let temporary = path.with_extension("tmp");
     {
-        let mut file = fs::File::create(&temporary)?;
-        file.write_all(bytes)?;
+        let mut writer = std::io::BufWriter::new(fs::File::create(&temporary)?);
+        write(&mut writer)?;
+        let file = writer
+            .into_inner()
+            .map_err(|error| Error::Io(error.into_error()))?;
         file.sync_all()?;
     }
     fs::rename(&temporary, path)?;

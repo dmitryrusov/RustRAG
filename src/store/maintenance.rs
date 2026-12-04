@@ -16,9 +16,7 @@ use serde::Serialize;
 use crate::bm25::{Analyzer, Bm25Index, Bm25Params};
 use crate::error::{Error, Result};
 use crate::pipeline::{relation_vector_id, LocalEmbedder};
-use crate::store::records::{
-    DocumentRecord, StoredEntity, StoredRelation, VectorKind, VectorRecord,
-};
+use crate::store::records::{StoredEntity, StoredRelation, VectorKind, VectorRecord};
 use crate::store::workspace::{chunk_analysis, chunk_meta, Workspace};
 
 /// What a delete or clear removed.
@@ -859,17 +857,6 @@ impl Workspace {
             }
         }
     }
-}
-
-/// Merge per-document windows for a view (kept here so tests can assert it).
-pub fn merged_window(documents: &[DocumentRecord]) -> crate::store::records::Window {
-    documents.iter().fold(
-        crate::store::records::Window::default(),
-        |mut window, document| {
-            window.merge(&document.window);
-            window
-        },
-    )
 }
 
 /// Relation records by endpoint pair (stable copy), used by edit responses.

@@ -158,11 +158,13 @@ impl MemoryGraph {
         }
     }
 
+    /// Only a pair seen for the first time gets here, and a pair is one edge in
+    /// both directions, so `neighbour` is not in the list yet: no scan.
     fn add_neighbour(&mut self, node: &str, neighbour: &str) {
-        let neighbours = self.adjacency.entry(node.to_string()).or_default();
-        if !neighbours.iter().any(|existing| existing == neighbour) {
-            neighbours.push(neighbour.to_string());
-        }
+        self.adjacency
+            .entry(node.to_string())
+            .or_default()
+            .push(neighbour.to_string());
     }
 
     /// Number of entities.

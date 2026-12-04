@@ -6,6 +6,7 @@
 use super::*;
 
 use crate::edition::{Date, DocumentMeta};
+use crate::store::records::DocumentRecord;
 use crate::store::{IndexOptions, StoredChunk, Workspace};
 
 fn temp(name: &str) -> std::path::PathBuf {

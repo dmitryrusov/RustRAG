@@ -89,6 +89,22 @@ struct UsersFile {
     users: Vec<User>,
 }
 
+/// The users whose names the API could have created. A name from a hand-edited
+/// file is ignored: the admin page shows names, and one with markup in it must
+/// not reach the page.
+fn named_users(users: Vec<User>) -> Vec<User> {
+    users
+        .into_iter()
+        .filter(|user| {
+            let valid = validate_username(&user.username).is_ok();
+            if !valid {
+                eprintln!("rustrag: ignoring a user with an invalid name in the user list");
+            }
+            valid
+        })
+        .collect()
+}
+
 /// File-backed user list, atomically written.
 pub struct UserStore {
     path: PathBuf,
@@ -102,7 +118,7 @@ impl UserStore {
         let users = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<UsersFile>(&text).ok())
-            .map(|file| file.users)
+            .map(|file| named_users(file.users))
             .unwrap_or_default();
         Self { path, users }
     }
@@ -144,48 +160,50 @@ impl UserStore {
     /// Create a user from a hash made by [`hash_new_password`] and persist.
     pub fn create_hashed(&mut self, username: &str, hash: String, role: Role) -> Result<()> {
         validate_username(username)?;
-        if self.users.iter().any(|user| user.username == username) {
-            return Err(Error::Message(format!("user {username} already exists")));
-        }
-        self.users.push(User {
-            username: username.to_string(),
-            password: hash,
-            role,
-            disabled: false,
-            created_at: now(),
-        });
-        self.save()
+        self.mutate(|users| {
+            if users.iter().any(|user| user.username == username) {
+                return Err(Error::Message(format!("user {username} already exists")));
+            }
+            users.push(User {
+                username: username.to_string(),
+                password: hash,
+                role,
+                disabled: false,
+                created_at: now(),
+            });
+            Ok(())
+        })
     }
 
     /// Remove a user and persist.
     pub fn delete(&mut self, username: &str) -> Result<bool> {
-        let before = self.users.len();
-        self.users.retain(|user| user.username != username);
-        if self.users.len() == before {
-            return Ok(false);
-        }
-        self.save()?;
-        Ok(true)
+        self.mutate(|users| {
+            let before = users.len();
+            users.retain(|user| user.username != username);
+            Ok(users.len() != before)
+        })
     }
 
     /// Enable or disable a user and persist.
     pub fn set_disabled(&mut self, username: &str, disabled: bool) -> Result<bool> {
-        let Some(user) = self.users.iter_mut().find(|user| user.username == username) else {
-            return Ok(false);
-        };
-        user.disabled = disabled;
-        self.save()?;
-        Ok(true)
+        self.mutate(|users| {
+            let Some(user) = users.iter_mut().find(|user| user.username == username) else {
+                return Ok(false);
+            };
+            user.disabled = disabled;
+            Ok(true)
+        })
     }
 
     /// Replace a password with a hash made by [`hash_new_password`] and persist.
     pub fn set_password_hash(&mut self, username: &str, hash: String) -> Result<bool> {
-        let Some(user) = self.users.iter_mut().find(|user| user.username == username) else {
-            return Ok(false);
-        };
-        user.password = hash;
-        self.save()?;
-        Ok(true)
+        self.mutate(|users| {
+            let Some(user) = users.iter_mut().find(|user| user.username == username) else {
+                return Ok(false);
+            };
+            user.password = hash;
+            Ok(true)
+        })
     }
 
     /// Role of an enabled user with a matching password.
@@ -218,19 +236,25 @@ impl UserStore {
             .map(|user| user.role)
     }
 
-    fn save(&self) -> Result<()> {
-        if let Some(directory) = self.path.parent() {
-            std::fs::create_dir_all(directory)?;
-        }
-        let file = UsersFile {
-            users: self.users.clone(),
-        };
-        let mut text = serde_json::to_string_pretty(&file)?;
+    /// Apply `change` to the list as it is on disk and write the result.
+    ///
+    /// Other processes over the same data directory may have added or removed
+    /// users since this one loaded the file; writing the list from memory
+    /// would undo that. The memory follows only once the file is written.
+    fn mutate<R>(&mut self, change: impl FnOnce(&mut Vec<User>) -> Result<R>) -> Result<R> {
+        let _lock = super::fileio::FileLock::acquire(&self.path)?;
+        let mut users = std::fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<UsersFile>(&text).ok())
+            .map_or_else(|| self.users.clone(), |file| named_users(file.users));
+        let result = change(&mut users)?;
+        let mut text = serde_json::to_string_pretty(&UsersFile {
+            users: users.clone(),
+        })?;
         text.push('\n');
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, text)?;
-        std::fs::rename(&temporary, &self.path)?;
-        Ok(())
+        super::fileio::write_atomic(&self.path, &text)?;
+        self.users = users;
+        Ok(result)
     }
 }
 
@@ -423,5 +447,54 @@ mod tests {
         let json = serde_json::to_string(&store.list()).unwrap();
         assert!(json.contains("\"bob\""));
         assert!(!json.contains("pbkdf2"));
+    }
+
+    #[test]
+    fn a_change_keeps_what_another_process_wrote() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir()
+            .join(format!("rustrag-users-share-{nanos}"))
+            .join("users.json");
+        let mut first = UserStore::load(&path);
+        let mut second = UserStore::load(&path);
+        first.create("alice", "secret123", Role::Admin).unwrap();
+        // `second` loaded an empty file: it must not erase alice.
+        second.create("bobby", "secret123", Role::Viewer).unwrap();
+        let reloaded = UserStore::load(&path);
+        let names: Vec<String> = reloaded
+            .list()
+            .into_iter()
+            .map(|user| user.username)
+            .collect();
+        assert_eq!(names, ["alice", "bobby"]);
+        assert!(second.delete("alice").unwrap());
+        assert_eq!(UserStore::load(&path).list().len(), 1);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_name_from_a_hand_edited_file_is_ignored() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!("rustrag-users-name-{nanos}"));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("users.json");
+        std::fs::write(
+            &path,
+            r#"{"users":[
+                {"username":"<img src=x onerror=alert(1)>","password":"x","role":"admin","disabled":false,"created_at":0},
+                {"username":"carol","password":"x","role":"viewer","disabled":false,"created_at":0}
+            ]}"#,
+        )
+        .unwrap();
+        let store = UserStore::load(&path);
+        let names: Vec<String> = store.list().into_iter().map(|user| user.username).collect();
+        assert_eq!(names, ["carol"]);
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

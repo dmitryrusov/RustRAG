@@ -193,6 +193,11 @@
   var state = { settings: null, me: null };
 
   function el(id) { return document.getElementById(id); }
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
+    });
+  }
   function show(id, visible) { el(id).classList.toggle("hidden", !visible); }
   function message(id, text, ok) {
     var node = el(id);
@@ -220,7 +225,7 @@
       ["Файл настроек", server.settings_path || "—"]
     ];
     el("server-info").innerHTML = rows.map(function (row) {
-      return "<tr><th>" + row[0] + "</th><td><code>" + String(row[1]) + "</code></td></tr>";
+      return "<tr><th>" + row[0] + "</th><td><code>" + esc(row[1]) + "</code></td></tr>";
     }).join("");
   }
 
@@ -239,11 +244,11 @@
       return;
     }
     body.innerHTML = users.map(function (user) {
-      return "<tr><td>" + user.username + "</td><td>" + user.role + "</td><td>" +
+      return "<tr><td>" + esc(user.username) + "</td><td>" + esc(user.role) + "</td><td>" +
         (user.disabled ? "выключен" : "активен") + "</td><td>" +
-        "<button class='link' data-toggle='" + user.username + "' data-disabled='" +
+        "<button class='link' data-toggle='" + esc(user.username) + "' data-disabled='" +
         (user.disabled ? "0" : "1") + "'>" + (user.disabled ? "включить" : "выключить") +
-        "</button><button class='link danger' data-delete='" + user.username + "'>удалить</button>" +
+        "</button><button class='link danger' data-delete='" + esc(user.username) + "'>удалить</button>" +
         "</td></tr>";
     }).join("");
   }

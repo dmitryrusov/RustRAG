@@ -147,7 +147,8 @@ window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rus
 </script>"##;
 
 struct Asset {
-    data: Vec<u8>,
+    /// Shared: a response clones the handle, not the bytes.
+    data: axum::body::Bytes,
 }
 
 struct Webui {
@@ -165,7 +166,9 @@ fn webui() -> &'static Webui {
         let mut bytes = decoded.as_slice();
         while let Some((path, data)) = take_entry(&mut bytes) {
             positions.insert(path, files.len());
-            files.push(Asset { data });
+            files.push(Asset {
+                data: axum::body::Bytes::from(data),
+            });
         }
         Webui { files, positions }
     })

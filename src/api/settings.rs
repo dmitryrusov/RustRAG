@@ -103,14 +103,12 @@ impl SettingsStore {
     /// Validate, persist and apply new settings.
     pub fn update(&mut self, settings: Settings) -> Result<()> {
         settings.query.validate()?;
-        if let Some(directory) = self.path.parent() {
-            std::fs::create_dir_all(directory)?;
-        }
-        let temporary = self.path.with_extension("json.tmp");
         let mut text = serde_json::to_string_pretty(&settings)?;
         text.push('\n');
-        std::fs::write(&temporary, text)?;
-        std::fs::rename(&temporary, &self.path)?;
+        {
+            let _lock = super::fileio::FileLock::acquire(&self.path)?;
+            super::fileio::write_atomic(&self.path, &text)?;
+        }
         self.settings = settings;
         Ok(())
     }
