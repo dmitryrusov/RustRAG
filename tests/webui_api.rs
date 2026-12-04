@@ -2632,3 +2632,57 @@ async fn admin_settings_are_the_defaults_of_the_compat_query() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn chunks_replace_drops_the_earlier_import_of_a_document() {
+    let (endpoint, server) = spawn_embeddings().await;
+    let (app, root) = app_with_embedder("chunks-replace", endpoint);
+    let import = |text: &'static str, replace: bool| {
+        let app = app.clone();
+        async move {
+            let (status, body) = json_call(
+                &app,
+                "POST",
+                "/workspaces/demo/chunks",
+                Some(json!({
+                    "source": "docs/norm.txt",
+                    "chunks": [{"text": text}],
+                    "replace": replace
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    let hits = |query: &'static str| {
+        let app = app.clone();
+        async move {
+            let (_, body) = json_call(
+                &app,
+                "POST",
+                "/workspaces/demo/query",
+                Some(json!({"query": query, "all_dates": true})),
+            )
+            .await;
+            body["bm25"].as_array().unwrap().len()
+        }
+    };
+
+    import("должник обязан вернуть долг", false).await;
+    // A second batch of the same source joins the document.
+    let body = import("кредитор вправе требовать долг", false).await;
+    assert_eq!(body["documents"], 1, "{body}");
+    assert_eq!(body["total_chunks"], 2, "{body}");
+
+    // A corrected text sent as a whole document replaces both.
+    let body = import("должник освобождён от долга", true).await;
+    assert_eq!(body["documents"], 1, "{body}");
+    assert_eq!(body["total_chunks"], 1, "{body}");
+    assert_eq!(hits("кредитор").await, 0);
+    assert_eq!(hits("обязан").await, 0);
+    assert_eq!(hits("освобождён").await, 1);
+
+    let _ = fs::remove_dir_all(&root);
+    server.abort();
+}

@@ -1076,6 +1076,15 @@ struct ChunksRequest {
     /// `false` and call `/workspaces/{name}/save` once per batch.
     #[serde(default = "default_true")]
     save: bool,
+    /// The request carries the whole document: records of an earlier import of
+    /// the same document (same source and dates) are removed first.
+    ///
+    /// Without it the batch is added to the document, which is what a bulk
+    /// importer sending one document in several requests needs; importing a
+    /// corrected text of a source without dates then leaves the old chunks in
+    /// force next to the new ones.
+    #[serde(default)]
+    replace: bool,
 }
 
 fn default_true() -> bool {
@@ -1183,7 +1192,13 @@ async fn index_chunks(
             "doc-",
         ),
         source: request.source.clone(),
-        content_hash: crate::content_id(&joined, ""),
+        // A document sent in several requests may name the hash of the whole
+        // text; the hash of one batch would describe only the first of them.
+        content_hash: request
+            .metadata
+            .content_hash
+            .clone()
+            .unwrap_or_else(|| crate::content_id(&joined, "")),
         work: request.metadata.work.clone(),
         code: code.clone(),
         window,
@@ -1255,6 +1270,14 @@ async fn index_chunks(
         .with_gleaning(state.gleaning)
         .with_embedding_binding(Some(binding));
     let mut workspace = handle.write().await;
+    if request.replace
+        && workspace
+            .documents()
+            .iter()
+            .any(|document| document.id == prepared.document.id)
+    {
+        workspace.remove_documents(std::slice::from_ref(&prepared.document.id))?;
+    }
     let report = crate::pipeline::llm::commit_with_vectors(
         &mut workspace,
         prepared,

@@ -244,6 +244,17 @@ All notable changes to RustRAG are documented here.
   deleted. The old statement checked every name and, on a freshly written
   graph without statistics, ran as a nested loop over all edges.
 
+### Chunk import
+
+- `POST /workspaces/{name}/chunks` accepts `replace: true`: the request is the
+  whole document, and the records of an earlier import of the same document
+  (same source and dates) are removed first. Without it a batch is added to the
+  document, as before, so a corrected text of a source without dates left the
+  old chunks in force next to the new ones.
+- The document's `content_hash` is `metadata.content_hash` when the importer
+  sends it; it used to describe only the first batch of a document sent in
+  several requests.
+
 ### Query defaults
 
 - The mode, `top_k`, `chunk_top_k` and the threshold set on the `/admin` page are
