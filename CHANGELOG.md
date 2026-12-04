@@ -2,6 +2,18 @@
 
 All notable changes to RustRAG are documented here.
 
+## 0.64.1
+
+Deployment fix for the reindex service.
+
+### Deployment
+
+- `rustrag-reindex` no longer runs with `--vector-ann`. The approximate mode is
+  query-only and refuses to save, so an ingest service that enabled it failed
+  every document at the final save.
+- `deploy/README.md` and `deploy/README.en.md` document the pinned `.deb`
+  checksum.
+
 ## 0.64.0
 
 Candidate-scoped approximate retrieval: a query no longer costs the corpus.

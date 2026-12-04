@@ -1,6 +1,6 @@
 [package]
 name = "rustrag"
-version = "0.64.0"
+version = "0.64.1"
 edition = "2021"
 rust-version = "1.85"
 description = "RustRAG: a memory-safe Rust RAG engine with graph retrieval, BM25 and multi-store workspaces"
