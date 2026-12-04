@@ -9,7 +9,7 @@ FROM debian:bookworm-slim
 
 ARG RUSTRAG_VERSION=0.64.1
 # SHA-256 of the published `rustrag_0.64.1_amd64.deb` (see release SHA256SUMS).
-ARG RUSTRAG_DEB_SHA256=95d70d14bd340049cf825a2ee9fd01cd86f980be125f455c6295f2cabe3dd266
+ARG RUSTRAG_DEB_SHA256=0a7a8dcc45659e00d35726c611801b9b47a4ad9baf735c43901d7d08343e6617
 ARG RUSTRAG_DEB_URL=https://github.com/dmitryrusov/RustRAG/releases/download/v${RUSTRAG_VERSION}/rustrag_${RUSTRAG_VERSION}_amd64.deb
 
 RUN apt-get update \
