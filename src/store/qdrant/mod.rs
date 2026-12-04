@@ -183,13 +183,16 @@ impl VectorStoreConfig {
     }
 }
 
-/// One approximate candidate: the point kind, its logical id and insertion
-/// order. Returned by [`QdrantStore::search_ids`] without transferring vectors.
+/// One approximate candidate: the point kind, its logical id, insertion order
+/// and similarity. Returned by [`QdrantStore::search_ids`] without
+/// transferring vectors.
 #[derive(Clone, Debug)]
 pub(super) struct Candidate {
     pub(super) kind: crate::store::records::VectorKind,
     pub(super) id: String,
     pub(super) ord: u64,
+    /// Best Qdrant score over the query vectors.
+    pub(super) score: f64,
 }
 
 /// A workspace's connection to one Qdrant collection.
@@ -247,7 +250,8 @@ impl QdrantStore {
         self.ask(|reply| client::Command::LoadFiltered(ids, reply))
     }
 
-    /// Approximate top candidates without vectors.
+    /// Approximate top candidates without vectors, best score first (a point
+    /// found by several vectors keeps its best score; ties by `ord`).
     ///
     /// The over-fetch is cheap because the response carries only ids and kinds;
     /// the caller filters by date and then reads the surviving vectors in one

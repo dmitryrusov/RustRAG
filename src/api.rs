@@ -129,12 +129,25 @@ pub(crate) enum AnnWorkspace {
 }
 
 impl AnnWorkspace {
-    /// Run `read` on the workspace; a handle is read-locked only for `read`.
-    pub(crate) async fn read<T>(&self, read: impl FnOnce(&Workspace) -> T) -> T {
-        match self {
-            Self::Handle(handle) => read(&*handle.read().await),
-            Self::View(view) => read(view),
-        }
+    /// Run `read` on the workspace on the blocking pool.
+    ///
+    /// An approximate query makes blocking Qdrant and PostgreSQL round trips
+    /// (candidate search, graph rows by key, vectors by id), so it must not
+    /// occupy an async worker. A handle stays read-locked only for `read`.
+    pub(crate) async fn read<T, F>(self, read: F) -> Result<T, ApiError>
+    where
+        F: FnOnce(&Workspace) -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        let task = match self {
+            Self::Handle(handle) => {
+                let guard = handle.read_owned().await;
+                tokio::task::spawn_blocking(move || read(&guard))
+            }
+            Self::View(view) => tokio::task::spawn_blocking(move || read(&view)),
+        };
+        task.await
+            .map_err(|error| ApiError::internal(format!("query failed: {error}")))
     }
 }
 
@@ -1280,7 +1293,7 @@ async fn query(
     if state.registry.ann_limit().is_some() {
         let workspace = state.ann_workspace(&name, as_of).await?;
         return workspace
-            .read(|workspace| {
+            .read(move |workspace| {
                 query_view(
                     &state,
                     &name,
@@ -1291,7 +1304,7 @@ async fn query(
                     provider_binding.as_deref(),
                 )
             })
-            .await
+            .await?
             .map(Json);
     }
 

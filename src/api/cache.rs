@@ -16,7 +16,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::{OnceCell, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use tokio::sync::{OnceCell, OwnedRwLockReadGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use super::error::ApiError;
 use crate::edition::Date;
@@ -344,6 +344,11 @@ impl WorkspaceHandle {
 
     pub(crate) async fn read(&self) -> RwLockReadGuard<'_, Workspace> {
         self.inner.read().await
+    }
+
+    /// Read guard that can be moved to the blocking pool.
+    pub(crate) async fn read_owned(&self) -> OwnedRwLockReadGuard<Workspace> {
+        self.inner.clone().read_owned().await
     }
 
     /// Take the write lock; dropping the guard invalidates every cached view.

@@ -6,6 +6,13 @@ All notable changes to RustRAG are documented here.
 
 ### Retrieval (`--vector-ann`)
 
+- ANN candidates are cut to the limit by similarity, not by insertion order.
+  Qdrant scores are kept; a point found by several query vectors (`low`,
+  `high`, `query`) keeps its best score; candidates are sorted best first
+  (ties by `ord`) and the limit then keeps the closest visible points of each
+  kind. Before, the merged list was sorted by `ord` and truncated, so the
+  oldest points survived and the closest were dropped. The kept set is still
+  laid out in `ord` order, like the exact snapshot.
 - A relation that Qdrant returns as a candidate now reaches the global branch
   even when neither endpoint is an entity candidate: the relation rows are read
   by endpoint pair and both endpoints are loaded. Before, such candidates only
@@ -35,6 +42,9 @@ All notable changes to RustRAG are documented here.
 - Workspace handles and cached views are opened on the blocking pool, and
   concurrent first requests share one open. Two simultaneous first requests
   used to open the workspace twice and keep only one of the handles.
+- `--vector-ann` queries run on the blocking pool: the candidate search, the
+  graph rows by key and the vectors by id are blocking Qdrant/PostgreSQL
+  round trips and no longer occupy an async worker.
 - `POST /workspaces/{name}/close` also drops the cached ANN views.
 - `WorkspaceRegistry::opened` counts workspace opens.
 

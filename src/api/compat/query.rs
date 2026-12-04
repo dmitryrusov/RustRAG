@@ -35,7 +35,7 @@ use crate::store::Workspace;
 const NO_CONTEXT: &str = "No relevant context found in this workspace.";
 const FAILED_PREFIX: &str = "**Retrieved context (LLM request failed):**";
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub(super) struct QueryRequest {
     #[serde(default)]
     query: String,
@@ -642,23 +642,23 @@ pub(super) async fn prepare(
     // The approximate path reads the cached ANN workspace; only its candidate
     // snapshot is built per query, because it depends on the query vector.
     let mut plan = if state.registry.ann_limit().is_some() {
-        state
-            .ann_workspace(&name, Some(as_of))
-            .await?
-            .read(|workspace| {
+        let workspace = state.ann_workspace(&name, Some(as_of)).await?;
+        let (state, request, text) = (state.clone(), request.clone(), text.to_string());
+        workspace
+            .read(move |workspace| {
                 prepare_retrieval(
-                    state,
+                    &state,
                     &name,
                     workspace,
-                    request,
-                    text,
+                    &request,
+                    &text,
                     mode,
                     as_of,
                     provider_vector.as_deref(),
                     provider_binding.as_deref(),
                 )
             })
-            .await?
+            .await??
     } else {
         with_workspace(state, as_of, |workspace| {
             prepare_retrieval(

@@ -134,25 +134,31 @@ impl Workspace {
         let fetch = limit.saturating_mul(ANN_OVERFETCH).min(ANN_MAX_FETCH);
         let candidates = store.search_ids(&unique, fetch)?;
 
-        let mut entity_names: Vec<String> = Vec::new();
-        let mut relation_ids: Vec<String> = Vec::new();
-        let mut chunk_ids: Vec<String> = Vec::new();
+        // Candidates arrive best score first, so the limit keeps the closest
+        // points of each kind. The requested limit bounds every branch, so a
+        // hub entity cannot pull an unbounded neighbour set into the snapshot.
+        let mut entity_names: Vec<(u64, String)> = Vec::new();
+        let mut relation_ids: Vec<(u64, String)> = Vec::new();
+        let mut chunk_ids: Vec<(u64, String)> = Vec::new();
         for candidate in candidates {
-            match candidate.kind {
-                VectorKind::Chunk => {
-                    if self.chunk_is_visible(&candidate.id, as_of) {
-                        chunk_ids.push(candidate.id);
-                    }
-                }
-                VectorKind::Entity => entity_names.push(candidate.id),
-                VectorKind::Relation => relation_ids.push(candidate.id),
+            let (kept, visible) = match candidate.kind {
+                VectorKind::Chunk => (&mut chunk_ids, self.chunk_is_visible(&candidate.id, as_of)),
+                VectorKind::Entity => (&mut entity_names, true),
+                VectorKind::Relation => (&mut relation_ids, true),
+            };
+            if visible && kept.len() < limit {
+                kept.push((candidate.ord, candidate.id));
             }
         }
-        // The requested limit bounds every branch, so a hub entity cannot pull
-        // an unbounded neighbour set into the snapshot.
-        chunk_ids.truncate(limit);
-        entity_names.truncate(limit);
-        relation_ids.truncate(limit);
+        // The kept set is then laid out in insertion order, like the exact
+        // snapshot, so equal similarities and graph ties resolve the same way.
+        let by_ord = |mut kept: Vec<(u64, String)>| -> Vec<String> {
+            kept.sort();
+            kept.into_iter().map(|(_, id)| id).collect()
+        };
+        let chunk_ids = by_ord(chunk_ids);
+        let entity_names = by_ord(entity_names);
+        let relation_ids = by_ord(relation_ids);
 
         let (entities, relations) = match self.graph.as_ref() {
             Some(graph) => {

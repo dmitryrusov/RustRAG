@@ -50,8 +50,22 @@ async fn search(
     state.recorded.searches.push(body.clone());
     state.recorded.collections.push(collection);
     let limit = body.get("limit").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let query = floats(&body["vector"]);
     let source = state.candidates.as_ref().unwrap_or(&state.points);
-    let result: Vec<Value> = source.iter().take(limit).cloned().collect();
+    // Ranked by cosine like Qdrant (stable, so equal scores keep list order);
+    // the response carries the score and, as requested, no vector.
+    let mut hits: Vec<(f64, Value)> = source
+        .iter()
+        .map(|point| {
+            let score = cosine(&query, &floats(&point["vector"]));
+            let mut hit = point.clone();
+            hit["score"] = json!(score);
+            hit.as_object_mut().unwrap().remove("vector");
+            (score, hit)
+        })
+        .collect();
+    hits.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let result: Vec<Value> = hits.into_iter().take(limit).map(|(_, hit)| hit).collect();
     Json(json!({ "result": result, "status": "ok", "time": 0.0 }))
 }
 
@@ -517,6 +531,73 @@ fn ann_related_chunks_follow_similarity_not_id_order() {
     drop(workspace);
     drop(mock);
     let _ = fs::remove_dir_all(root);
+}
+
+/// Chunk ids in an ANN snapshot built from chunk candidates only.
+fn ann_chunk_ids(label: &str, limit: usize, query: RetrievalQuery) -> (Vec<String>, Vec<String>) {
+    let collection = format!("rustrag_ann_{label}");
+    let (root, ids, points) = hub_workspace(label, &collection);
+    // Chunk points only: the closest chunks to `[1, 0]` are the newest.
+    let candidates = points[1..].to_vec();
+    let mock = Mock::start_with(points, Some(candidates));
+    let config = VectorStoreConfig::new(&mock.address)
+        .with_collection(&collection)
+        .with_ann(true)
+        .with_ann_limit(limit);
+    let workspace = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
+    let options = RetrievalOptions {
+        mode: RetrievalMode::Naive,
+        ..Default::default()
+    };
+    let snapshot = workspace
+        .ann_snapshot(
+            Date::parse("2024-01-01").unwrap(),
+            0.0,
+            &options,
+            &query,
+            limit,
+        )
+        .unwrap();
+    let mut found: Vec<String> = snapshot
+        .chunks
+        .query(&[1.0, 0.0], 100)
+        .into_iter()
+        .map(|hit| hit.payload.id.clone())
+        .collect();
+    found.sort();
+    drop(workspace);
+    drop(mock);
+    let _ = fs::remove_dir_all(root);
+    (found, ids)
+}
+
+#[test]
+fn ann_candidates_keep_the_closest_points_not_the_oldest() {
+    // Limit 4 asks Qdrant for 16 of 24 chunks; the snapshot must keep the
+    // four best-scored (newest) ones, not the four lowest `ord` of the 16.
+    let query = RetrievalQuery {
+        query_vector: Some(vec![1.0, 0.0]),
+        ..Default::default()
+    };
+    let (found, ids) = ann_chunk_ids("closest", 4, query);
+    let mut expected: Vec<String> = ids[RELATED - 4..].to_vec();
+    expected.sort();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn ann_candidates_take_the_best_score_over_query_vectors() {
+    // `[0, 1]` is closest to the oldest chunk, `[1, 0]` to the newest; with
+    // limit 2 each vector contributes its best point.
+    let query = RetrievalQuery {
+        low_vector: Some(vec![0.0, 1.0]),
+        query_vector: Some(vec![1.0, 0.0]),
+        ..Default::default()
+    };
+    let (found, ids) = ann_chunk_ids("maxscore", 2, query);
+    let mut expected = vec![ids[0].clone(), ids[RELATED - 1].clone()];
+    expected.sort();
+    assert_eq!(found, expected);
 }
 
 #[test]

@@ -18,6 +18,7 @@
 //! request per point. Re-upserting a moved point is cheaper than that and still
 //! leaves every unmoved point untouched.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
@@ -195,7 +196,7 @@ impl Client {
         }
         let filter = workspace_filter();
         let mut out: Vec<Candidate> = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen: HashMap<(&'static str, String), usize> = HashMap::new();
         for vector in vectors {
             let body = json!({
                 "vector": vector,
@@ -219,16 +220,29 @@ impl Client {
             };
             for point in page {
                 let state = decode_state(point)?;
-                if seen.insert((kind_str(state.kind), state.id.clone())) {
-                    out.push(Candidate {
-                        kind: state.kind,
-                        id: state.id,
-                        ord: state.ord,
-                    });
+                let score = point.get("score").and_then(Value::as_f64).unwrap_or(0.0);
+                // A point found by several query vectors keeps its best score.
+                match seen.entry((kind_str(state.kind), state.id.clone())) {
+                    Entry::Occupied(entry) => {
+                        let best = &mut out[*entry.get()].score;
+                        *best = best.max(score);
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(out.len());
+                        out.push(Candidate {
+                            kind: state.kind,
+                            id: state.id,
+                            ord: state.ord,
+                            score,
+                        });
+                    }
                 }
             }
         }
-        out.sort_by_key(|candidate| candidate.ord);
+        // Best first; equal scores fall back to insertion order so the result
+        // is deterministic. The caller truncates this list, so it must not be
+        // ordered by `ord` alone: that kept the oldest points, not the closest.
+        out.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.ord.cmp(&b.ord)));
         Ok(out)
     }
 
