@@ -7,7 +7,7 @@
 FROM rust:bookworm AS build
 
 # release: fat LTO, for the image that indexes the corpus. fast: no LTO, a build in
-# about a minute, for trying the current source.
+# about two minutes, for trying the current source.
 ARG PROFILE=release
 
 WORKDIR /src
