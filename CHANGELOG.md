@@ -6,6 +6,18 @@ All notable changes to RustRAG are documented here.
 
 ### Retrieval (`--vector-ann`)
 
+- A hub entity no longer pulls its whole neighbourhood into a query.
+  `load_incident` returns each candidate's heaviest edges (`weight desc`),
+  with a share of 10 000 edges divided over the candidates (at least 16 each),
+  instead of the 10 000 oldest edges of the whole list; `load_names` returns at
+  most 1000 occurrences per name. Node degrees of the slice come from the
+  database (distinct neighbours, same date filter), so the ranking by degree
+  matches the full graph instead of counting only the edges in the slice.
+- Merged descriptions of entities and relations are bounded to 8 KiB (whole
+  pieces are appended, the rest is dropped), so one hub cannot exceed
+  `max_entity_tokens` on its own and empty the entity list. Source ids merge
+  through a set: a hub with thousands of occurrences no longer costs a
+  quadratic scan. This applies to the exact snapshot as well.
 - ANN candidates are cut to the limit by similarity, not by insertion order.
   Qdrant scores are kept; a point found by several query vectors (`low`,
   `high`, `query`) keeps its best score; candidates are sorted best first

@@ -50,6 +50,12 @@ enum Command {
         Option<Date>,
         Sender<Result<Vec<StoredRelation>>>,
     ),
+    /// Distinct-neighbour counts (node degrees) of the named entities.
+    LoadDegrees(
+        Vec<String>,
+        Option<Date>,
+        Sender<Result<Vec<(String, usize)>>>,
+    ),
     /// Best-connected entities and their incident edges, for the UI graph.
     TopGraph(
         usize,
@@ -152,6 +158,16 @@ impl PgGraphStore {
     ) -> Result<Vec<StoredRelation>> {
         let pairs = pairs.to_vec();
         self.ask(|reply| Command::LoadPairs(pairs, as_of, reply))
+    }
+
+    /// Read the node degree (distinct neighbours) of each of `names`.
+    pub(super) fn load_degrees(
+        &self,
+        names: &[String],
+        as_of: Option<Date>,
+    ) -> Result<Vec<(String, usize)>> {
+        let names = names.to_vec();
+        self.ask(|reply| Command::LoadDegrees(names, as_of, reply))
     }
 
     /// Best-connected entities and their incident edges.

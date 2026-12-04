@@ -157,6 +157,44 @@ impl GraphStore {
         }
     }
 
+    /// Node degree (distinct neighbours) of each of `names`, over the whole
+    /// graph and not over a loaded slice. Names without an edge are omitted.
+    pub(super) fn load_degrees(
+        &self,
+        names: &[String],
+        as_of: Option<Date>,
+    ) -> Result<Vec<(String, usize)>> {
+        match self {
+            Self::Neo4j(store) => {
+                let wanted: std::collections::HashSet<&str> =
+                    names.iter().map(String::as_str).collect();
+                let (_, relations) = match as_of {
+                    Some(date) => store.load_visible(date)?,
+                    None => store.load()?,
+                };
+                let mut neighbours: std::collections::HashMap<
+                    &str,
+                    std::collections::HashSet<&str>,
+                > = std::collections::HashMap::new();
+                for relation in &relations {
+                    for (node, other) in [
+                        (relation.src.as_str(), relation.tgt.as_str()),
+                        (relation.tgt.as_str(), relation.src.as_str()),
+                    ] {
+                        if wanted.contains(node) {
+                            neighbours.entry(node).or_default().insert(other);
+                        }
+                    }
+                }
+                Ok(neighbours
+                    .into_iter()
+                    .map(|(name, others)| (name.to_string(), others.len()))
+                    .collect())
+            }
+            Self::Postgres(store) => store.load_degrees(names, as_of),
+        }
+    }
+
     /// Best-connected entities and their incident edges.
     ///
     /// PostgreSQL answers with a bounded SQL query. Neo4j support is kept: for

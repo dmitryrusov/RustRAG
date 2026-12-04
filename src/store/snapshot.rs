@@ -36,6 +36,14 @@ const ANN_RELATED_SLACK: usize = 16;
 /// the lowest-ranked groups of an extreme hub neighbourhood.
 const ANN_RELATED_MAX_IDS: usize = 65_536;
 
+/// Bound on one merged entity or relation description.
+///
+/// A hub is merged from every occurrence in the corpus. Its description would
+/// grow past the entity token budget, and the context fit drops a record that
+/// alone exceeds the budget together with everything after it, so one hub could
+/// empty the whole entity list. The bound is a few thousand tokens.
+const MAX_DESCRIPTION_BYTES: usize = 8192;
+
 /// In-memory view of the records visible on one date.
 pub struct Snapshot {
     /// Merged graph.
@@ -84,7 +92,9 @@ impl Workspace {
     /// Given the same candidates, the KG-related chunk selection equals the
     /// exact path's. The result is still approximate where the candidate set
     /// is: a vector or an edge that Qdrant and the one-hop fetch did not return
-    /// cannot be selected, and node degrees are counted inside the slice.
+    /// cannot be selected. Node degrees are the stored graph's, not the
+    /// slice's. The edges of one entity are bounded by weight, so a hub's
+    /// lightest edges are not candidates.
     ///
     /// # Errors
     ///
@@ -160,7 +170,7 @@ impl Workspace {
         let entity_names = by_ord(entity_names);
         let relation_ids = by_ord(relation_ids);
 
-        let (entities, relations) = match self.graph.as_ref() {
+        let (entities, relations, degrees) = match self.graph.as_ref() {
             Some(graph) => {
                 let candidate_names: HashSet<&str> =
                     entity_names.iter().map(String::as_str).collect();
@@ -197,11 +207,18 @@ impl Workspace {
                 } else {
                     graph.load_names(&names, Some(as_of))?
                 };
-                (entities, relations)
+                // The slice holds only some edges of a node, so its degree is
+                // read from the database; the selection ranks by degree.
+                let degrees = if names.is_empty() {
+                    Vec::new()
+                } else {
+                    graph.load_degrees(&names, Some(as_of))?
+                };
+                (entities, relations, degrees)
             }
             // A graph kept inside the record store was loaded with the
             // workspace; the candidate slice is the whole (small) graph.
-            None => (self.entities.clone(), self.relations.clone()),
+            None => (self.entities.clone(), self.relations.clone(), Vec::new()),
         };
 
         let mut wanted: HashSet<String> = chunk_ids.iter().cloned().collect();
@@ -222,6 +239,9 @@ impl Workspace {
 
         let mut snapshot =
             build_snapshot(as_of, threshold, &records, &chunks, &entities, &relations);
+        for (name, degree) in degrees {
+            snapshot.graph.set_degree(&name, degree);
+        }
         snapshot.chunks.mark_partial();
         if options.mode != RetrievalMode::Naive {
             self.attach_related_chunks(store, &mut snapshot, as_of, options, query)?;
@@ -436,15 +456,25 @@ fn build_snapshot(
     let mut graph = MemoryGraph::new();
     let mut merged_entities: Vec<Entity> = Vec::new();
     let mut entity_positions: HashMap<String, usize> = HashMap::new();
+    let mut entity_sources = SourceSets::default();
     for stored in entities {
         if !stored.window.is_valid_on(as_of) {
             continue;
         }
         if let Some(&position) = entity_positions.get(&stored.name) {
-            merge_entity(&mut merged_entities[position], stored);
+            merge_entity(
+                &mut merged_entities[position],
+                stored,
+                position,
+                &mut entity_sources,
+            );
         } else {
             entity_positions.insert(stored.name.clone(), merged_entities.len());
-            merged_entities.push(stored.to_entity());
+            let mut entity = stored.to_entity();
+            entity
+                .description
+                .truncate(truncate_description(&entity.description).len());
+            merged_entities.push(entity);
         }
     }
     for entity in &merged_entities {
@@ -453,16 +483,26 @@ fn build_snapshot(
 
     let mut merged_relations: Vec<Relation> = Vec::new();
     let mut relation_positions: HashMap<(String, String), usize> = HashMap::new();
+    let mut relation_sources = SourceSets::default();
     for stored in relations {
         if !stored.window.is_valid_on(as_of) {
             continue;
         }
         let key = pair_key(&stored.src, &stored.tgt);
         if let Some(&position) = relation_positions.get(&key) {
-            merge_relation(&mut merged_relations[position], stored);
+            merge_relation(
+                &mut merged_relations[position],
+                stored,
+                position,
+                &mut relation_sources,
+            );
         } else {
             relation_positions.insert(key, merged_relations.len());
-            merged_relations.push(stored.to_relation());
+            let mut relation = stored.to_relation();
+            relation
+                .description
+                .truncate(truncate_description(&relation.description).len());
+            merged_relations.push(relation);
         }
     }
     for relation in &merged_relations {
@@ -589,13 +629,50 @@ fn relation_id_pairs(id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn merge_entity(into: &mut Entity, stored: &StoredEntity) {
-    merge_description(&mut into.description, &stored.description);
-    for id in &stored.source_ids {
-        if !into.source_ids.contains(id) {
-            into.source_ids.push(id.clone());
+/// Source ids of the merged records seen so far, by merged position.
+///
+/// Most records carry a handful of ids, where a linear scan is cheapest. A hub
+/// entity merges thousands of occurrences; for it a set replaces the quadratic
+/// `Vec::contains` scan. Only such records pay for a set.
+#[derive(Default)]
+struct SourceSets(HashMap<usize, HashSet<String>>);
+
+impl SourceSets {
+    /// Linear scans are used while a record holds at most this many ids.
+    const LINEAR: usize = 32;
+
+    fn merge(&mut self, position: usize, into: &mut Vec<String>, from: &[String]) {
+        if from.is_empty() {
+            return;
+        }
+        if !self.0.contains_key(&position) && into.len() + from.len() <= Self::LINEAR {
+            for id in from {
+                if !into.contains(id) {
+                    into.push(id.clone());
+                }
+            }
+            return;
+        }
+        let seen = self
+            .0
+            .entry(position)
+            .or_insert_with(|| into.iter().cloned().collect());
+        for id in from {
+            if seen.insert(id.clone()) {
+                into.push(id.clone());
+            }
         }
     }
+}
+
+fn merge_entity(
+    into: &mut Entity,
+    stored: &StoredEntity,
+    position: usize,
+    sources: &mut SourceSets,
+) {
+    merge_description(&mut into.description, &stored.description);
+    sources.merge(position, &mut into.source_ids, &stored.source_ids);
     if into.entity_type.is_empty() {
         into.entity_type = stored.entity_type.clone();
     }
@@ -604,13 +681,14 @@ fn merge_entity(into: &mut Entity, stored: &StoredEntity) {
     }
 }
 
-fn merge_relation(into: &mut Relation, stored: &StoredRelation) {
+fn merge_relation(
+    into: &mut Relation,
+    stored: &StoredRelation,
+    position: usize,
+    sources: &mut SourceSets,
+) {
     merge_description(&mut into.description, &stored.description);
-    for id in &stored.source_ids {
-        if !into.source_ids.contains(id) {
-            into.source_ids.push(id.clone());
-        }
-    }
+    sources.merge(position, &mut into.source_ids, &stored.source_ids);
     if into.weight < stored.weight {
         into.weight = stored.weight;
     }
@@ -622,16 +700,30 @@ fn merge_relation(into: &mut Relation, stored: &StoredRelation) {
     }
 }
 
+/// Append `other` to a merged description while it stays under
+/// [`MAX_DESCRIPTION_BYTES`]; further pieces are dropped, not cut.
 fn merge_description(into: &mut String, other: &str) {
-    if other.is_empty() || into.contains(other) {
+    if other.is_empty() || into.len() >= MAX_DESCRIPTION_BYTES || into.contains(other) {
         return;
     }
     if into.is_empty() {
-        into.push_str(other);
-    } else {
+        into.push_str(truncate_description(other));
+    } else if into.len() + 1 + other.len() <= MAX_DESCRIPTION_BYTES {
         into.push('\n');
         into.push_str(other);
     }
+}
+
+/// `text` cut to [`MAX_DESCRIPTION_BYTES`] at a character boundary.
+fn truncate_description(text: &str) -> &str {
+    if text.len() <= MAX_DESCRIPTION_BYTES {
+        return text;
+    }
+    let mut end = MAX_DESCRIPTION_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// Chunk ids a snapshot can see on `as_of` (for tests and diagnostics).
@@ -812,6 +904,98 @@ mod tests {
         assert_eq!(partial.method, Some(ChunkPick::Vector));
         // Quota max(1, 2 * 1 / 2) = 1: the closest chunk.
         assert_eq!(partial.ids, vec!["c1999"]);
+    }
+
+    fn described(name: &str, description: &str, sources: &[String]) -> StoredEntity {
+        StoredEntity {
+            description: description.to_string(),
+            source_ids: sources.to_vec(),
+            ..entity(name, "2020-01-01", &[])
+        }
+    }
+
+    #[test]
+    fn a_hub_merges_thousands_of_occurrences_with_unique_ordered_sources() {
+        // Every occurrence names its own chunk and repeats a shared one.
+        let occurrences: Vec<StoredEntity> = (0..5000)
+            .map(|index| {
+                described(
+                    "сталь",
+                    &format!("occurrence {index}"),
+                    &[format!("c{index:05}"), "shared".to_string()],
+                )
+            })
+            .collect();
+        let snapshot = build_snapshot(date("2021-06-01"), 0.0, &[], &[], &occurrences, &[]);
+        let merged = snapshot.graph.entity("сталь").unwrap();
+        assert_eq!(merged.source_ids.len(), 5001);
+        assert_eq!(merged.source_ids[0], "c00000");
+        assert_eq!(merged.source_ids[1], "shared");
+        assert_eq!(merged.source_ids[2], "c00001");
+        let unique: HashSet<&String> = merged.source_ids.iter().collect();
+        assert_eq!(unique.len(), merged.source_ids.len());
+    }
+
+    #[test]
+    fn a_hub_description_stays_bounded_and_keeps_whole_pieces() {
+        let piece = "я".repeat(500);
+        let occurrences: Vec<StoredEntity> = (0..100)
+            .map(|index| described("сталь", &format!("{index}:{piece}"), &[]))
+            .collect();
+        let snapshot = build_snapshot(date("2021-06-01"), 0.0, &[], &[], &occurrences, &[]);
+        let description = &snapshot.graph.entity("сталь").unwrap().description;
+        assert!(description.len() <= MAX_DESCRIPTION_BYTES);
+        assert!(description.starts_with("0:"));
+        // Whole pieces only: the cut never lands inside a description.
+        assert!(description.split('\n').all(|line| line.ends_with(&piece)));
+    }
+
+    #[test]
+    fn one_huge_description_is_cut_at_a_character_boundary() {
+        let huge = "ы".repeat(MAX_DESCRIPTION_BYTES);
+        let entities = vec![described("сталь", &huge, &[])];
+        let relations = vec![StoredRelation {
+            description: huge.clone(),
+            ..relation("сталь", "бетон", "2020-01-01", &[])
+        }];
+        let snapshot = build_snapshot(date("2021-06-01"), 0.0, &[], &[], &entities, &relations);
+        let entity = snapshot.graph.entity("сталь").unwrap();
+        assert!(entity.description.len() <= MAX_DESCRIPTION_BYTES);
+        assert!(!entity.description.is_empty());
+    }
+
+    #[test]
+    fn a_hub_does_not_empty_the_entity_context() {
+        use crate::context::{fit_context, ContextEntity, ContextOptions};
+        use crate::tokenizer::CharCount;
+
+        // The first entity is a hub merged from many documents; without the
+        // bound its description alone exceeds the budget and the fit keeps
+        // none of the entities.
+        let occurrences: Vec<StoredEntity> = (0..400)
+            .map(|index| described("сталь", &format!("{index}:{}", "x".repeat(400)), &[]))
+            .collect();
+        let mut all = occurrences;
+        all.push(described("бетон", "строительный материал", &[]));
+        let snapshot = build_snapshot(date("2021-06-01"), 0.0, &[], &[], &all, &[]);
+        let entities: Vec<ContextEntity> = ["сталь", "бетон"]
+            .iter()
+            .map(|name| {
+                let entity = snapshot.graph.entity(name).unwrap();
+                ContextEntity {
+                    entity: entity.name.clone(),
+                    entity_type: "UNKNOWN".into(),
+                    description: entity.description.clone(),
+                }
+            })
+            .collect();
+        let options = ContextOptions {
+            mode: RetrievalMode::Local,
+            max_entity_tokens: 12_000,
+            ..ContextOptions::default()
+        };
+        let output = fit_context(&entities, &[], &[], "query", &options, &CharCount).unwrap();
+        assert_eq!(output.entities.len(), 2);
     }
 
     #[test]

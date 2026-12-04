@@ -16,6 +16,15 @@ use super::Command;
 /// statement to a few thousand rows bounds the parameter count and the memory.
 const BATCH: usize = 2_000;
 
+/// Edges one `load_incident` call may return, shared by its names.
+const INCIDENT_BUDGET: usize = 10_000;
+
+/// Edges per name even when [`INCIDENT_BUDGET`] is spread over many names.
+const INCIDENT_MIN_PER_NAME: usize = 16;
+
+/// Occurrences `load_names` returns per entity name.
+const MAX_OCCURRENCES_PER_NAME: usize = 1_000;
+
 const SCHEMA: &[&str] = &[
     "create table if not exists rustrag_graph_entity (
         workspace text not null,
@@ -114,6 +123,10 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
             Command::LoadPairs(pairs, as_of, reply) => {
                 let _ = reply.send(runtime.block_on(load_pairs(&pool, &workspace, &pairs, as_of)));
             }
+            Command::LoadDegrees(names, as_of, reply) => {
+                let _ =
+                    reply.send(runtime.block_on(load_degrees(&pool, &workspace, &names, as_of)));
+            }
             Command::TopGraph(nodes, edges, reply) => {
                 let _ = reply.send(runtime.block_on(top_graph(&pool, &workspace, nodes, edges)));
             }
@@ -144,6 +157,9 @@ fn reject(command: Command, message: &str) {
             let _ = reply.send(Err(error()));
         }
         Command::LoadPairs(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::LoadDegrees(_, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::TopGraph(_, _, reply) => {
@@ -266,6 +282,12 @@ async fn load(
 /// proportional to the number of names, not to the corpus. Several rows may
 /// share a name (one per document); the snapshot merges them exactly like a
 /// full load does.
+///
+/// A hub is mentioned by thousands of documents. At most
+/// [`MAX_OCCURRENCES_PER_NAME`] occurrences per name are returned, the earliest
+/// by insertion order, so one hub cannot pull its whole history into memory.
+/// (`DISTINCT ON (name)` would instead drop the source ids and descriptions of
+/// every other document, and with them the chunks the entity is related to.)
 async fn load_names(
     pool: &PgPool,
     workspace: &str,
@@ -275,27 +297,21 @@ async fn load_names(
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let (sql, filter) = match as_of {
-        Some(date) => (
-            "select name, document_id, entity_type, description, source_ids, file_path,
-                    valid_from, valid_to
+    let (filter_sql, filter) = window_filter(as_of, 3, "");
+    let sql = format!(
+        "select name, document_id, entity_type, description, source_ids, file_path,
+                valid_from, valid_to
+         from (
+             select name, document_id, entity_type, description, source_ids, file_path,
+                    valid_from, valid_to, ord,
+                    row_number() over (partition by name order by ord) as occurrence
              from rustrag_graph_occurrence
-             where workspace = $1 and name = any($2)
-               and (valid_from is null or valid_from <= $3)
-               and (valid_to is null or $3 < valid_to)
-             order by ord",
-            Some(date.to_string()),
-        ),
-        None => (
-            "select name, document_id, entity_type, description, source_ids, file_path,
-                    valid_from, valid_to
-             from rustrag_graph_occurrence
-             where workspace = $1 and name = any($2)
-             order by ord",
-            None,
-        ),
-    };
-    let mut query = sqlx::query(sql).bind(workspace).bind(names);
+             where workspace = $1 and name = any($2) {filter_sql}
+         ) occurrences
+         where occurrence <= {MAX_OCCURRENCES_PER_NAME}
+         order by ord"
+    );
+    let mut query = sqlx::query(&sql).bind(workspace).bind(names);
     if let Some(filter) = &filter {
         query = query.bind(filter);
     }
@@ -303,10 +319,33 @@ async fn load_names(
     rows.iter().map(entity_from_row).collect()
 }
 
+/// SQL for the validity window on `as_of` and its bind value.
+///
+/// `n` is the parameter number of the date, `alias` the table prefix
+/// (`""` or `"r."`) of the window columns.
+fn window_filter(as_of: Option<Date>, n: usize, alias: &str) -> (String, Option<String>) {
+    match as_of {
+        Some(date) => (
+            format!(
+                "and ({alias}valid_from is null or {alias}valid_from <= ${n})
+                 and ({alias}valid_to is null or ${n} < {alias}valid_to)"
+            ),
+            Some(date.to_string()),
+        ),
+        None => (String::new(), None),
+    }
+}
+
 /// Relations with at least one endpoint among `names`.
 ///
 /// Both `(workspace, src)` and `(workspace, tgt)` are indexed. The result is
 /// the one-hop neighbourhood used by the candidate-scoped ANN query.
+///
+/// The edges of one name are bounded, not the result as a whole: every name
+/// gets its heaviest edges (`weight desc`, then insertion order), and the share
+/// of one name is [`INCIDENT_BUDGET`] divided by the number of names. A global
+/// `limit` over `order by ord` kept the oldest edges of the first hub and
+/// starved every other candidate. The rows come back in insertion order.
 async fn load_incident(
     pool: &PgPool,
     workspace: &str,
@@ -316,34 +355,86 @@ async fn load_incident(
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    let (sql, filter) = match as_of {
-        Some(date) => (
-            "select src, tgt, document_id, description, keywords, weight, source_ids,
-                    file_path, valid_from, valid_to
-             from rustrag_graph_relation
-             where workspace = $1 and (src = any($2) or tgt = any($2))
-               and (valid_from is null or valid_from <= $3)
-               and (valid_to is null or $3 < valid_to)
-             order by ord
-             limit 10000",
-            Some(date.to_string()),
-        ),
-        None => (
-            "select src, tgt, document_id, description, keywords, weight, source_ids,
-                    file_path, valid_from, valid_to
-             from rustrag_graph_relation
-             where workspace = $1 and (src = any($2) or tgt = any($2))
-             order by ord
-             limit 10000",
-            None,
-        ),
+    let per_name = (INCIDENT_BUDGET / names.len()).max(INCIDENT_MIN_PER_NAME) as i64;
+    let (filter_sql, filter) = window_filter(as_of, 4, "");
+    let side = |column: &str| {
+        format!(
+            "select r.key, r.ord, r.src, r.tgt, r.document_id, r.description, r.keywords,
+                    r.weight, r.source_ids, r.file_path, r.valid_from, r.valid_to
+             from unnest($2::text[]) as n(name)
+             cross join lateral (
+                 select key, ord, src, tgt, document_id, description, keywords, weight,
+                        source_ids, file_path, valid_from, valid_to
+                 from rustrag_graph_relation
+                 where workspace = $1 and {column} = n.name {filter_sql}
+                 order by weight desc, ord
+                 limit $3
+             ) r"
+        )
     };
-    let mut query = sqlx::query(sql).bind(workspace).bind(names);
+    let sql = format!(
+        "select src, tgt, document_id, description, keywords, weight, source_ids,
+                file_path, valid_from, valid_to
+         from (
+             select distinct on (key) *
+             from ({} union all {}) edges
+             order by key
+         ) unique_edges
+         order by ord",
+        side("src"),
+        side("tgt"),
+    );
+    let mut query = sqlx::query(&sql).bind(workspace).bind(names).bind(per_name);
     if let Some(filter) = &filter {
         query = query.bind(filter);
     }
     let rows = query.fetch_all(pool).await.map_err(db_error)?;
     rows.iter().map(relation_from_row).collect()
+}
+
+/// Number of distinct neighbours of each of `names`: the node degree of the
+/// merged graph (relations of one pair count once, a self-loop counts once).
+///
+/// The count runs in the database over the two endpoint indexes and transfers
+/// one row per name, so it stays exact for a hub whose edges
+/// [`load_incident`] only samples.
+async fn load_degrees(
+    pool: &PgPool,
+    workspace: &str,
+    names: &[String],
+    as_of: Option<Date>,
+) -> Result<Vec<(String, usize)>> {
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (filter_sql, filter) = window_filter(as_of, 3, "r.");
+    let side = |column: &str, other: &str| {
+        format!(
+            "select n.name, r.{other} as other
+             from unnest($2::text[]) as n(name)
+             join rustrag_graph_relation r on r.workspace = $1 and r.{column} = n.name
+             where true {filter_sql}"
+        )
+    };
+    let sql = format!(
+        "select name, count(distinct other) as degree
+         from ({} union all {}) edges
+         group by name",
+        side("src", "tgt"),
+        side("tgt", "src"),
+    );
+    let mut query = sqlx::query(&sql).bind(workspace).bind(names);
+    if let Some(filter) = &filter {
+        query = query.bind(filter);
+    }
+    let rows = query.fetch_all(pool).await.map_err(db_error)?;
+    rows.iter()
+        .map(|row| {
+            let name: String = row.try_get("name").map_err(db_error)?;
+            let degree: i64 = row.try_get("degree").map_err(db_error)?;
+            Ok((name, usize::try_from(degree).unwrap_or(0)))
+        })
+        .collect()
 }
 
 /// Relations between the listed endpoint pairs, in either direction.
@@ -915,6 +1006,148 @@ mod tests {
             "could not connect with ***"
         );
         assert_eq!(redact_url("postgres://host/db"), "postgres://host/db");
+    }
+
+    /// Live check of the hub-bounded reads; skipped without a database.
+    ///
+    /// `RUSTRAG_TEST_PG_URL` points at a throwaway PostgreSQL; the test works
+    /// in its own workspace key and removes it afterwards.
+    #[test]
+    fn hub_reads_are_bounded_and_degrees_exact() {
+        let Ok(url) = std::env::var("RUSTRAG_TEST_PG_URL") else {
+            eprintln!("skipping: set RUSTRAG_TEST_PG_URL to a PostgreSQL URL");
+            return;
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let pool = connect(&url).await.unwrap();
+            ensure_schema(&pool).await.unwrap();
+            let workspace = format!("hub-test-{}", std::process::id());
+            let _ = delete(&pool, &workspace).await;
+
+            let entities: Vec<StoredEntity> = (0..1500)
+                .map(|index| StoredEntity {
+                    name: "hub".into(),
+                    document_id: Some(format!("d{index}")),
+                    description: format!("occurrence {index}"),
+                    ..StoredEntity::default()
+                })
+                .collect();
+            let mut relations: Vec<StoredRelation> = Vec::new();
+            for index in 0..300 {
+                // Two documents state the same pair: one neighbour, two rows.
+                for document in ["d0", "d1"] {
+                    relations.push(StoredRelation {
+                        src: "hub".into(),
+                        tgt: format!("leaf{index:03}"),
+                        document_id: Some(document.into()),
+                        weight: f64::from(index + 1),
+                        ..StoredRelation::default()
+                    });
+                }
+            }
+            relations.push(StoredRelation {
+                src: "old".into(),
+                tgt: "hub".into(),
+                document_id: Some("d0".into()),
+                weight: 1000.0,
+                window: Window {
+                    valid_from: None,
+                    valid_to: Some(Date::parse("2020-01-01").unwrap()),
+                },
+                ..StoredRelation::default()
+            });
+            relations.push(StoredRelation {
+                src: "hub".into(),
+                tgt: "hub".into(),
+                document_id: Some("d0".into()),
+                weight: 1.0,
+                ..StoredRelation::default()
+            });
+            save(&pool, &workspace, &entities, &relations)
+                .await
+                .unwrap();
+            let today = Some(Date::parse("2024-01-01").unwrap());
+
+            // Occurrences per name are capped, earliest first.
+            let found = load_names(&pool, &workspace, &["hub".to_string()], today)
+                .await
+                .unwrap();
+            assert_eq!(found.len(), MAX_OCCURRENCES_PER_NAME);
+            assert_eq!(found[0].description, "occurrence 0");
+
+            // A lone hub gets the whole budget; with many names the heaviest
+            // edges of the hub survive and the others are not starved.
+            let all = load_incident(&pool, &workspace, &["hub".to_string()], today)
+                .await
+                .unwrap();
+            assert_eq!(all.len(), 601);
+            let mut names: Vec<String> = vec!["hub".into(), "leaf000".into()];
+            names.extend((0..700).map(|index| format!("ghost{index}")));
+            let capped = load_incident(&pool, &workspace, &names, today)
+                .await
+                .unwrap();
+            // The share of one name is 10000 / 702 = 14, raised to the floor.
+            let from_hub: Vec<&StoredRelation> = capped
+                .iter()
+                .filter(|edge| edge.tgt != "hub" && edge.tgt != "leaf000")
+                .collect();
+            // 16 rows = the 8 heaviest pairs, two documents each.
+            assert_eq!(from_hub.len(), INCIDENT_MIN_PER_NAME);
+            let lightest = from_hub
+                .iter()
+                .map(|edge| edge.weight)
+                .fold(f64::MAX, f64::min);
+            assert_eq!(lightest, 293.0);
+            // The edge of the other candidate is kept although the hub is full.
+            assert!(capped.iter().any(|edge| edge.tgt == "leaf000"));
+            // Insertion order is preserved in the result.
+            let positions: Vec<usize> = capped
+                .iter()
+                .map(|edge| {
+                    relations
+                        .iter()
+                        .position(|row| {
+                            row.src == edge.src
+                                && row.tgt == edge.tgt
+                                && row.document_id == edge.document_id
+                        })
+                        .unwrap()
+                })
+                .collect();
+            assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+
+            // Degrees count distinct neighbours: 300 leaves and the self-loop;
+            // the ended relation counts only without a date.
+            let degrees = load_degrees(
+                &pool,
+                &workspace,
+                &["hub".into(), "leaf007".into(), "old".into(), "ghost".into()],
+                today,
+            )
+            .await
+            .unwrap();
+            let degree = |name: &str| {
+                degrees
+                    .iter()
+                    .find(|(candidate, _)| candidate == name)
+                    .map(|(_, degree)| *degree)
+            };
+            assert_eq!(degree("hub"), Some(301));
+            assert_eq!(degree("leaf007"), Some(1));
+            assert_eq!(degree("old"), None);
+            assert_eq!(degree("ghost"), None);
+            let history = load_degrees(&pool, &workspace, &["hub".into(), "old".into()], None)
+                .await
+                .unwrap();
+            assert!(history.contains(&("hub".to_string(), 302)));
+            assert!(history.contains(&("old".to_string(), 1)));
+
+            delete(&pool, &workspace).await.unwrap();
+        });
     }
 
     #[test]

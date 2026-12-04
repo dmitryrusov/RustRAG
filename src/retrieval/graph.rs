@@ -180,6 +180,15 @@ impl MemoryGraph {
         self.entities.get(name)
     }
 
+    /// Override the degree of a node.
+    ///
+    /// A graph built from a slice of the stored graph counts only the edges
+    /// it holds; the caller that knows the full degree sets it here, so the
+    /// ranking by degree matches the full graph.
+    pub fn set_degree(&mut self, name: &str, degree: usize) {
+        self.degree.insert(name.to_string(), degree);
+    }
+
     /// Graph degree of a node (`rank` in the reference implementation).
     pub fn degree(&self, name: &str) -> usize {
         self.degree.get(name).copied().unwrap_or(0)
@@ -464,6 +473,27 @@ mod tests {
         assert_eq!(hits[0].weight(), 5.0);
         assert_eq!(hits[1].weight(), 2.0);
         assert_eq!(hits[2].weight(), 1.0);
+    }
+
+    #[test]
+    fn a_stored_degree_replaces_the_slice_degree_in_the_ranking() {
+        // In the slice both edges have degree 2 and the heavier one wins;
+        // `c` is a hub in the stored graph, which flips the order.
+        let mut graph = MemoryGraph::new();
+        for name in ["a", "b", "c"] {
+            graph.add_entity(entity(name, &[]));
+        }
+        graph.add_relation(relation("a", "b", 5.0, &[]));
+        graph.add_relation(relation("a", "c", 1.0, &[]));
+        let heaviest = |graph: &MemoryGraph| graph.related_edges(&["a".into()])[0].weight();
+        assert_eq!(heaviest(&graph), 5.0);
+
+        graph.set_degree("c", 500);
+        assert_eq!(graph.degree("c"), 500);
+        let hits = graph.related_edges(&["a".into()]);
+        assert_eq!(hits[0].weight(), 1.0);
+        assert_eq!(hits[0].rank, 2 + 500);
+        assert_eq!(graph.node_hits(&["c".into()])[0].rank, 500);
     }
 
     #[test]
