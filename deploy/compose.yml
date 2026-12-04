@@ -6,7 +6,7 @@ name: rustrag
 #   postgres — PostgreSQL: граф воркспейсов (сущности, occurrence, связи).
 #   llm      — Gemma 4 E4B (GGUF Q4_K_M) на llama.cpp, OpenAI-совместимый API.
 #   embed    — USER-bge-m3 (dense 1024) на CUDA, /v1/embeddings.
-#   rustrag  — приложение (релизный образ 0.64.1), WebUI + REST.
+#   rustrag  — приложение (релизный образ 0.65.0), WebUI + REST.
 #   openai   — OpenAI-совместимый шлюз для внешних приложений.
 #
 # Start:  docker compose -f deploy/compose.yml up -d --build
@@ -134,9 +134,9 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile
       args:
-        RUSTRAG_VERSION: "0.64.1"
+        RUSTRAG_VERSION: "0.65.0"
         RUSTRAG_DEB_SHA256: ${RUSTRAG_DEB_SHA256:-}
-    image: rustrag:0.64.1
+    image: rustrag:0.65.0
     container_name: rustrag
     restart: unless-stopped
     ports:
@@ -241,7 +241,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.reindex
-    image: rustrag-reindex:0.64.1
+    image: rustrag-reindex:0.65.0
     container_name: rustrag-reindex
     restart: unless-stopped
     ports:
@@ -295,7 +295,7 @@ services:
   # Dedicated graph UI: opens directly on the metallurgy domain graph.
   rustrag-graph:
     profiles: ["graph"]
-    image: rustrag:0.64.1
+    image: rustrag:0.65.0
     container_name: rustrag-graph
     restart: unless-stopped
     ports:

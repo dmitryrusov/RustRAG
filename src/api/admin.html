@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>RustRAG — администрирование</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1322;
+    --panel: #161c30;
+    --line: #26304a;
+    --text: #e6e9f2;
+    --muted: #97a1b8;
+    --accent: #e8c547;
+    --danger: #e05d5d;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 16px 24px; border-bottom: 1px solid var(--line);
+  }
+  header .mark {
+    width: 28px; height: 28px; border-radius: 7px; background: #101426;
+    border: 1px solid var(--line); display: grid; place-items: center;
+    color: var(--accent); font-weight: 700;
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  header .spacer { flex: 1; }
+  header a { color: var(--muted); text-decoration: none; font-size: 14px; }
+  header a:hover { color: var(--text); }
+  main { max-width: 980px; margin: 0 auto; padding: 24px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 20px; margin-bottom: 18px;
+  }
+  .card h2 { margin: 0 0 14px; font-size: 15px; font-weight: 600; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 18px; }
+  .tabs button {
+    background: transparent; color: var(--muted); border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 14px; cursor: pointer; font-size: 14px;
+  }
+  .tabs button.active { color: var(--text); border-color: var(--accent); }
+  label { display: block; color: var(--muted); font-size: 13px; margin: 10px 0 4px; }
+  input, select {
+    width: 100%; background: #0d1120; color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font-size: 14px;
+  }
+  .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .row-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .actions { display: flex; gap: 10px; margin-top: 16px; align-items: center; }
+  button.primary {
+    background: var(--accent); color: #14161f; border: none; border-radius: 8px;
+    padding: 9px 16px; font-weight: 600; cursor: pointer;
+  }
+  button.ghost {
+    background: transparent; color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: 7px 12px; cursor: pointer;
+  }
+  button.link {
+    background: none; border: none; color: var(--muted); cursor: pointer; padding: 0 6px;
+    text-decoration: underline; font-size: 13px;
+  }
+  button.link:hover { color: var(--text); }
+  button.link.danger { color: var(--danger); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 13px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .status { min-height: 20px; font-size: 13px; }
+  .status.ok { color: #7fd18b; }
+  .status.err { color: var(--danger); }
+  .hidden { display: none; }
+  code { background: #0d1120; padding: 2px 6px; border-radius: 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="mark">R</div>
+  <h1>RustRAG · администрирование</h1>
+  <div class="spacer"></div>
+  <a href="/">← К приложению</a>
+</header>
+
+<main>
+  <div id="login" class="card hidden">
+    <h2>Вход</h2>
+    <p class="muted">Войдите пользователем с ролью администратора или вставьте API-токен.</p>
+    <div class="row">
+      <div>
+        <label for="login-user">Пользователь</label>
+        <input id="login-user" autocomplete="username"/>
+      </div>
+      <div>
+        <label for="login-pass">Пароль или токен</label>
+        <input id="login-pass" type="password" autocomplete="current-password"/>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="primary" id="login-btn">Войти</button>
+      <span class="status" id="login-status"></span>
+    </div>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="tabs">
+      <button id="tab-settings" class="active">Настройки</button>
+      <button id="tab-users">Пользователи</button>
+    </div>
+
+    <section id="pane-settings">
+      <div class="card">
+        <h2>Параметры запросов по умолчанию</h2>
+        <div class="row-3">
+          <div>
+            <label for="mode">Режим поиска</label>
+            <select id="mode">
+              <option value="mix">mix</option>
+              <option value="local">local</option>
+              <option value="global">global</option>
+              <option value="hybrid">hybrid</option>
+              <option value="naive">naive</option>
+            </select>
+          </div>
+          <div>
+            <label for="top-k">top_k (сущности и связи)</label>
+            <input id="top-k" type="number" min="1" max="500"/>
+          </div>
+          <div>
+            <label for="chunk-top-k">chunk_top_k (чанки)</label>
+            <input id="chunk-top-k" type="number" min="0" max="500"/>
+          </div>
+        </div>
+        <label for="threshold">Порог релевантности (0–1)</label>
+        <input id="threshold" type="number" min="0" max="1" step="0.01"/>
+        <div class="actions">
+          <button class="primary" id="save-settings">Сохранить</button>
+          <span class="status" id="settings-status"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Сервер</h2>
+        <table id="server-info"></table>
+      </div>
+    </section>
+
+    <section id="pane-users" class="hidden">
+      <div class="card">
+        <h2>Пользователи</h2>
+        <table>
+          <thead>
+            <tr><th>Логин</th><th>Роль</th><th>Статус</th><th></th></tr>
+          </thead>
+          <tbody id="users"></tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Добавить пользователя</h2>
+        <div class="row-3">
+          <div>
+            <label for="new-user">Логин</label>
+            <input id="new-user" autocomplete="off" placeholder="a-z, 0-9, . _ -"/>
+          </div>
+          <div>
+            <label for="new-pass">Пароль</label>
+            <input id="new-pass" type="password" autocomplete="new-password"/>
+          </div>
+          <div>
+            <label for="new-role">Роль</label>
+            <select id="new-role">
+              <option value="viewer">viewer</option>
+              <option value="admin">admin</option>
+            </select>
+          </div>
+        </div>
+        <div class="actions">
+          <button class="primary" id="add-user">Добавить</button>
+          <span class="status" id="user-status"></span>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+(function () {
+  var state = { settings: null, me: null };
+
+  function el(id) { return document.getElementById(id); }
+  function show(id, visible) { el(id).classList.toggle("hidden", !visible); }
+  function message(id, text, ok) {
+    var node = el(id);
+    node.textContent = text || "";
+    node.className = "status " + (text ? (ok ? "ok" : "err") : "");
+  }
+
+  async function api(path, options) {
+    var response = await fetch(path, Object.assign({ credentials: "include" }, options || {}));
+    if (response.status === 401) { show("login", true); show("app", false); throw new Error("unauthorized"); }
+    var body = null;
+    try { body = await response.json(); } catch (error) { body = null; }
+    if (!response.ok) {
+      throw new Error((body && (body.error || body.detail)) || ("HTTP " + response.status));
+    }
+    return body;
+  }
+
+  function renderServer(server) {
+    var rows = [
+      ["Версия", server.version],
+      ["Авторизация", server.auth_configured ? "включена" : "выключена (открытый сервер)"],
+      ["Пользователей", String(server.users)],
+      ["Воркспейсов", String(server.workspaces)],
+      ["Файл настроек", server.settings_path || "—"]
+    ];
+    el("server-info").innerHTML = rows.map(function (row) {
+      return "<tr><th>" + row[0] + "</th><td><code>" + String(row[1]) + "</code></td></tr>";
+    }).join("");
+  }
+
+  function renderSettings(settings) {
+    el("mode").value = settings.query.mode;
+    el("top-k").value = settings.query.top_k;
+    el("chunk-top-k").value = settings.query.chunk_top_k;
+    el("threshold").value = settings.query.threshold;
+  }
+
+  function renderUsers(users) {
+    var body = el("users");
+    if (!users.length) {
+      body.innerHTML = "<tr><td colspan='4' class='muted'>Пользователей пока нет. " +
+        "Пока их нет, доступ по API-токену работает как раньше.</td></tr>";
+      return;
+    }
+    body.innerHTML = users.map(function (user) {
+      return "<tr><td>" + user.username + "</td><td>" + user.role + "</td><td>" +
+        (user.disabled ? "выключен" : "активен") + "</td><td>" +
+        "<button class='link' data-toggle='" + user.username + "' data-disabled='" +
+        (user.disabled ? "0" : "1") + "'>" + (user.disabled ? "включить" : "выключить") +
+        "</button><button class='link danger' data-delete='" + user.username + "'>удалить</button>" +
+        "</td></tr>";
+    }).join("");
+  }
+
+  async function load() {
+    try {
+      var data = await api("/settings");
+      state.settings = data.settings;
+      state.me = data.principal;
+      renderSettings(data.settings);
+      renderServer(data.server);
+      renderUsers(data.users || []);
+      show("login", false);
+      show("app", true);
+    } catch (error) {
+      if (error.message !== "unauthorized") { show("login", true); show("app", false); }
+    }
+  }
+
+  el("login-btn").addEventListener("click", async function () {
+    var username = el("login-user").value.trim();
+    var password = el("login-pass").value;
+    if (!password) { message("login-status", "Введите пароль или токен", false); return; }
+    try {
+      var body = username ? { username: username, password: password } : { password: password };
+      var response = await fetch("/login", {
+        method: "POST", credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      if (!response.ok) { throw new Error("неверный логин или пароль"); }
+      message("login-status", "", true);
+      await load();
+    } catch (error) {
+      message("login-status", error.message, false);
+    }
+  });
+
+  el("save-settings").addEventListener("click", async function () {
+    try {
+      var payload = {
+        query: {
+          mode: el("mode").value,
+          top_k: Number(el("top-k").value),
+          chunk_top_k: Number(el("chunk-top-k").value),
+          threshold: Number(el("threshold").value)
+        }
+      };
+      await api("/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      message("settings-status", "Сохранено", true);
+    } catch (error) {
+      message("settings-status", error.message, false);
+    }
+  });
+
+  el("add-user").addEventListener("click", async function () {
+    try {
+      var users = await api("/admin/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: el("new-user").value.trim(),
+          password: el("new-pass").value,
+          role: el("new-role").value
+        })
+      });
+      renderUsers(users.users || []);
+      el("new-user").value = "";
+      el("new-pass").value = "";
+      message("user-status", "Пользователь добавлен", true);
+    } catch (error) {
+      message("user-status", error.message, false);
+    }
+  });
+
+  el("users").addEventListener("click", async function (event) {
+    var target = event.target;
+    if (target.dataset.delete) {
+      if (!confirm("Удалить пользователя " + target.dataset.delete + "?")) { return; }
+      try {
+        var users = await api("/admin/users/" + encodeURIComponent(target.dataset.delete), { method: "DELETE" });
+        renderUsers(users.users || []);
+        message("user-status", "Удалён", true);
+      } catch (error) { message("user-status", error.message, false); }
+    }
+    if (target.dataset.toggle) {
+      try {
+        var users = await api("/admin/users/" + encodeURIComponent(target.dataset.toggle), {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ disabled: target.dataset.disabled === "1" })
+        });
+        renderUsers(users.users || []);
+        message("user-status", "Статус изменён", true);
+      } catch (error) { message("user-status", error.message, false); }
+    }
+  });
+
+  el("tab-settings").addEventListener("click", function () {
+    el("tab-settings").classList.add("active");
+    el("tab-users").classList.remove("active");
+    show("pane-settings", true); show("pane-users", false);
+  });
+  el("tab-users").addEventListener("click", function () {
+    el("tab-users").classList.add("active");
+    el("tab-settings").classList.remove("active");
+    show("pane-users", true); show("pane-settings", false);
+  });
+
+  load();
+})();
+</script>
+</body>
+</html>

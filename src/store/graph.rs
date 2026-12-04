@@ -125,6 +125,48 @@ impl GraphStore {
         }
     }
 
+    /// Best-connected entities and their incident edges.
+    ///
+    /// PostgreSQL answers with a bounded SQL query. Neo4j support is kept: for
+    /// it the rows are loaded and ranked in memory, because the legacy backend
+    /// has no degree index. This deployment uses PostgreSQL, so that path is
+    /// never taken here.
+    pub(super) fn top_graph(
+        &self,
+        max_nodes: usize,
+        max_edges: usize,
+    ) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
+        match self {
+            Self::Postgres(store) => store.top_graph(max_nodes, max_edges),
+            Self::Neo4j(store) => {
+                let (entities, relations) = store.load()?;
+                let mut degree: std::collections::HashMap<String, usize> =
+                    std::collections::HashMap::new();
+                for relation in &relations {
+                    *degree.entry(relation.src.clone()).or_insert(0) += 1;
+                    *degree.entry(relation.tgt.clone()).or_insert(0) += 1;
+                }
+                let mut names: Vec<(String, usize)> = degree.into_iter().collect();
+                names.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+                names.truncate(max_nodes);
+                let wanted: std::collections::HashSet<String> =
+                    names.into_iter().map(|(name, _)| name).collect();
+                let entities = entities
+                    .into_iter()
+                    .filter(|entity| wanted.contains(&entity.name))
+                    .collect();
+                let relations = relations
+                    .into_iter()
+                    .filter(|relation| {
+                        wanted.contains(&relation.src) || wanted.contains(&relation.tgt)
+                    })
+                    .take(max_edges)
+                    .collect();
+                Ok((entities, relations))
+            }
+        }
+    }
+
     /// Reconcile the workspace graph.
     pub(super) fn save(
         &self,

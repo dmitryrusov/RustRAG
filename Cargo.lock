@@ -2031,13 +2031,14 @@ dependencies = [
 
 [[package]]
 name = "rustrag"
-version = "0.64.1"
+version = "0.65.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "clap",
  "csv",
  "flate2",
+ "getrandom 0.2.17",
  "hmac 0.12.1",
  "http-body-util",
  "md-5 0.10.6",

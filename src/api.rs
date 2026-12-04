@@ -16,7 +16,7 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderValue};
 use axum::response::{Html, IntoResponse};
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
@@ -42,10 +42,13 @@ use crate::store::{
 const UI: &str = include_str!("api/ui.html");
 
 mod auth;
+mod admin;
 mod cache;
 mod compat;
 mod error;
 mod jobs;
+mod settings;
+mod users;
 mod webui;
 
 use cache::{SnapshotCache, VisibleCache, WorkspaceHandle};
@@ -92,6 +95,10 @@ pub struct AppState {
     pub(crate) ann_visible: Arc<VisibleCache>,
     /// Retrieval snapshots reused across queries on one date.
     pub(crate) snapshots: Arc<SnapshotCache>,
+    /// Server settings edited from the admin page.
+    pub(crate) settings: settings::SharedSettings,
+    /// Users for the admin page.
+    pub(crate) users: users::SharedUsers,
     /// Background indexing queue and its counters.
     pub(crate) pipeline: Arc<jobs::PipelineQueue>,
     /// Optional DOCX/PDF parser configuration.
@@ -123,6 +130,12 @@ impl AppState {
             visible: Arc::new(VisibleCache::new()),
             ann_visible: Arc::new(VisibleCache::new()),
             snapshots: Arc::new(SnapshotCache::new()),
+            settings: Arc::new(std::sync::RwLock::new(settings::SettingsStore::load(
+                std::path::PathBuf::from("settings.json"),
+            ))),
+            users: Arc::new(std::sync::RwLock::new(users::UserStore::load(
+                std::path::PathBuf::from("users.json"),
+            ))),
             pipeline: Arc::new(jobs::PipelineQueue::new()),
             parser: Arc::new(crate::parse::ParserConfig::default()),
             reranker: None,
@@ -166,6 +179,17 @@ impl AppState {
     /// Select the workspace used by the React WebUI compatibility endpoints.
     pub fn with_default_workspace(mut self, name: impl Into<String>) -> Self {
         self.default_workspace = Some(name.into());
+        self
+    }
+
+    /// Load the admin-page settings and users from `data_dir`.
+    ///
+    /// Both files are optional: a server that never opened the admin page keeps
+    /// the built-in defaults and an empty user list.
+    pub fn with_admin(mut self, data_dir: impl AsRef<std::path::Path>) -> Self {
+        let (settings, users) = admin::shared(data_dir.as_ref());
+        self.settings = settings;
+        self.users = users;
         self
     }
 
@@ -414,6 +438,20 @@ pub fn router(state: AppState) -> Router {
         .route("/workspaces/{name}/chunks/{id}", get(chunk))
         .route("/workspaces/{name}/assets", get(list_assets))
         .route("/workspaces/{name}/assets/{id}", get(asset_content))
+        .route("/admin", get(admin::page))
+        .route("/admin/", get(admin::page))
+        .route(
+            "/settings",
+            get(admin::get_settings).put(admin::put_settings),
+        )
+        .route(
+            "/admin/users",
+            get(admin::list_users).post(admin::create_user),
+        )
+        .route(
+            "/admin/users/{name}",
+            patch(admin::update_user).delete(admin::delete_user),
+        )
         .layer(RequestBodyLimitLayer::new(body_limit_mb * 1024 * 1024))
         // The `Json` extractor has its own 2 MiB default, independent of the
         // transport layer; large pre-chunked table documents need both.
@@ -839,8 +877,27 @@ async fn index_chunks(
         return Err(ApiError::bad_request("the request has no non-empty chunks"));
     }
 
+    // One document record per source edition, not per imported batch: a bulk
+    // importer posts a large document in several requests, and hashing the
+    // batch text would create a new document for every batch. `insert_document`
+    // merges records with the same id, so the id is derived from the source
+    // and its validity window instead.
     let document = DocumentRecord {
-        id: crate::content_id(&joined, "doc-"),
+        id: crate::content_id(
+            &format!(
+                "{}|{}|{}",
+                request.source,
+                window
+                    .valid_from
+                    .map(|date| date.to_string())
+                    .unwrap_or_default(),
+                window
+                    .valid_to
+                    .map(|date| date.to_string())
+                    .unwrap_or_default()
+            ),
+            "doc-",
+        ),
         source: request.source.clone(),
         content_hash: crate::content_id(&joined, ""),
         work: request.metadata.work.clone(),
@@ -1270,10 +1327,15 @@ fn query_view(
         });
     }
 
+    let defaults = state
+        .settings
+        .read()
+        .map(|store| store.get().query.clone())
+        .unwrap_or_default();
     let mode = match request.mode.as_deref() {
         Some(value) => RetrievalMode::parse(value)
             .ok_or_else(|| ApiError::bad_request(format!("unknown mode: {value}")))?,
-        None => RetrievalMode::Mix,
+        None => RetrievalMode::parse(&defaults.mode).unwrap_or(RetrievalMode::Mix),
     };
     let pick = match request.pick.as_deref() {
         Some(value) => ChunkPick::parse(value)
@@ -1282,8 +1344,8 @@ fn query_view(
     };
     let options = RetrievalOptions {
         mode,
-        top_k: request.top_k.unwrap_or(40),
-        chunk_top_k: request.chunk_top_k.unwrap_or(20),
+        top_k: request.top_k.unwrap_or(defaults.top_k),
+        chunk_top_k: request.chunk_top_k.unwrap_or(defaults.chunk_top_k),
         related_chunk_number: request.related_chunk_number.unwrap_or(5),
         pick,
         ..Default::default()
@@ -1298,7 +1360,7 @@ fn query_view(
         high_vector: request.high_vector.clone().or_else(|| embedded.clone()),
         query_vector: request.query_vector.clone().or(embedded),
     };
-    let threshold = request.threshold.unwrap_or(0.0);
+    let threshold = request.threshold.unwrap_or(defaults.threshold);
     let snapshot = match workspace.ann_limit() {
         Some(limit) => {
             let candidates = [

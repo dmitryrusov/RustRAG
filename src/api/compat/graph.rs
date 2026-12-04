@@ -12,7 +12,7 @@ use super::{today, workspace};
 use crate::api::cache::WorkspaceHandle;
 use crate::api::{ApiError, AppState};
 use crate::pipeline::LocalEmbedder;
-use crate::store::records::{VectorKind, VectorRecord};
+use crate::store::records::{StoredEntity, StoredRelation, VectorKind, VectorRecord};
 use crate::store::{
     EntityCreate, EntityEdit, GraphReport, RelationCreate, RelationEdit, Workspace,
 };
@@ -33,24 +33,31 @@ pub(super) async fn graphs(
 ) -> Result<Json<Value>, ApiError> {
     let workspace = workspace(&state).await?;
     let workspace = workspace.read().await;
-    let view = graph_view(
-        &workspace,
-        request.label.as_deref().unwrap_or("*"),
-        request.max_depth.unwrap_or(3).clamp(1, 10),
-        request.max_nodes.unwrap_or(1000).clamp(1, 5000),
-    );
+    let label = request.label.as_deref().unwrap_or("*");
+    let depth = request.max_depth.unwrap_or(3).clamp(1, 10);
+    let nodes = request.max_nodes.unwrap_or(1000).clamp(1, 5000);
+    // The slice is bounded by `nodes`, so a PostgreSQL workspace answers from
+    // keys instead of materializing the whole graph.
+    let (entities, relations) = workspace
+        .graph_slice(Some(label), depth, nodes)
+        .map_err(ApiError::from)?;
+    let view = graph_view(&entities, &relations, label, depth, nodes);
     Ok(Json(view))
 }
 
-fn graph_view(workspace: &Workspace, label: &str, max_depth: usize, max_nodes: usize) -> Value {
+fn graph_view(
+    entities: &[StoredEntity],
+    relations: &[StoredRelation],
+    label: &str,
+    max_depth: usize,
+    max_nodes: usize,
+) -> Value {
     let as_of = today();
-    let entities: Vec<_> = workspace
-        .entities()
+    let entities: Vec<_> = entities
         .iter()
         .filter(|entity| entity.window.is_valid_on(as_of))
         .collect();
-    let relations: Vec<_> = workspace
-        .relations()
+    let relations: Vec<_> = relations
         .iter()
         .filter(|relation| relation.window.is_valid_on(as_of))
         .collect();

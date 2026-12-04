@@ -32,7 +32,7 @@ use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
 use sha2::Sha256;
 
-use super::AppState;
+use super::{ApiError, AppState};
 use crate::error::Error;
 
 /// Environment variable holding the server token.
@@ -198,6 +198,8 @@ fn is_public(path: &str) -> bool {
             | "/auth-status"
             | "/login"
             | "/simple"
+            | "/admin"
+            | "/admin/"
             | "/workspace"
             | "/workspace/"
             | "/webui"
@@ -291,6 +293,144 @@ pub(super) fn status_body(state: &AppState) -> Value {
         "webui_title": "RustRAG",
         "webui_description": "RustRAG core in Safe Rust"
     })
+}
+
+/// Who a request is authenticated as.
+#[derive(Clone, Debug)]
+pub(crate) struct Principal {
+    /// Login name (`api` for the legacy token, `guest` when auth is off).
+    pub username: String,
+    /// Effective role.
+    pub role: crate::api::users::Role,
+}
+
+impl AuthConfig {
+    /// Issue a JWT for a named user with a role.
+    fn issue_for(&self, username: &str, role: crate::api::users::Role, now: u64) -> String {
+        let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256","typ":"JWT"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(
+            format!(
+                r#"{{"sub":{},"role":"{}","iat":{now},"exp":{}}}"#,
+                serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string()),
+                role.as_str(),
+                now.saturating_add(TOKEN_TTL_SECONDS)
+            )
+            .as_bytes(),
+        );
+        let signing_input = format!("{header}.{payload}");
+        let signature = self.sign(signing_input.as_bytes());
+        format!("{signing_input}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+
+    /// Verify a JWT and return its subject and role.
+    fn claims(&self, token: &str, now: u64) -> Option<(String, crate::api::users::Role)> {
+        let mut parts = token.split('.');
+        let (Some(header), Some(payload), Some(signature), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        let signing_input = format!("{header}.{payload}");
+        let signature = URL_SAFE_NO_PAD.decode(signature).ok()?;
+        if !constant_time_eq(&signature, &self.sign(signing_input.as_bytes())) {
+            return None;
+        }
+        let decoded = URL_SAFE_NO_PAD.decode(payload).ok()?;
+        let claims = serde_json::from_slice::<Value>(&decoded).ok()?;
+        if claims.get("exp").and_then(Value::as_u64)? <= now {
+            return None;
+        }
+        let subject = claims.get("sub").and_then(Value::as_str)?.to_string();
+        let role = claims
+            .get("role")
+            .and_then(Value::as_str)
+            .and_then(crate::api::users::Role::parse)?;
+        Some((subject, role))
+    }
+}
+
+/// The authenticated principal of a request, if any.
+///
+/// The legacy token is the `api` admin. A user JWT is re-checked against the
+/// user list on every request, so disabling a user ends their sessions.
+pub(super) fn principal(state: &AppState, headers: &HeaderMap) -> Option<Principal> {
+    let auth = state.auth.as_deref()?;
+    let now = unix_now();
+    for candidate in candidates(headers) {
+        if auth.matches(&candidate) {
+            return Some(Principal {
+                username: "api".to_string(),
+                role: crate::api::users::Role::Admin,
+            });
+        }
+        if let Some((subject, _role)) = auth.claims(&candidate, now) {
+            if subject == "api" {
+                return Some(Principal {
+                    username: "api".to_string(),
+                    role: crate::api::users::Role::Admin,
+                });
+            }
+            let users = state.users.read().ok()?;
+            let current = users.role_of(&subject)?;
+            return Some(Principal {
+                username: subject,
+                role: current,
+            });
+        }
+    }
+    None
+}
+
+/// Require a valid session. With authentication disabled the server is a
+/// single-user install, so the caller is the admin.
+pub(super) fn require_principal(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Principal, ApiError> {
+    if state.auth.is_none() {
+        return Ok(Principal {
+            username: "guest".to_string(),
+            role: crate::api::users::Role::Admin,
+        });
+    }
+    principal(state, headers)
+        .ok_or_else(|| ApiError::unauthorized("Not authenticated"))
+}
+
+/// Require an admin session.
+pub(super) fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<Principal, ApiError> {
+    let principal = require_principal(state, headers)?;
+    if principal.role == crate::api::users::Role::Admin {
+        Ok(principal)
+    } else {
+        Err(ApiError::forbidden("admin role required"))
+    }
+}
+
+/// Log in a named user. `None` when the name or password does not match.
+pub(super) fn login_user(state: &AppState, username: &str, password: &str) -> Option<Response> {
+    let auth = state.auth.as_deref()?;
+    let role = state.users.read().ok()?.verify(username, password)?;
+    let now = unix_now();
+    let token = auth.issue_for(username, role, now);
+    let cookie =
+        format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={TOKEN_TTL_SECONDS}");
+    let mut response = Json(json!({
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_in": TOKEN_TTL_SECONDS,
+        "auth_mode": "enabled",
+        "username": username,
+        "role": role.as_str(),
+        "core_version": crate::version(),
+        "api_version": crate::version(),
+        "webui_title": "RustRAG"
+    }))
+    .into_response();
+    if let Ok(value) = header::HeaderValue::from_str(&cookie) {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+    Some(response)
 }
 
 /// Issue a JWT for a valid password/API key, or return the guest token when

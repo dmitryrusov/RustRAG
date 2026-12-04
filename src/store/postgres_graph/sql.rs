@@ -114,6 +114,11 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
                     &pool, &workspace, &names, as_of,
                 )));
             }
+            Command::TopGraph(nodes, edges, reply) => {
+                let _ = reply.send(runtime.block_on(top_graph(
+                    &pool, &workspace, nodes, edges,
+                )));
+            }
             Command::Save(entities, relations, reply) => {
                 let _ =
                     reply.send(runtime.block_on(save(&pool, &workspace, &entities, &relations)));
@@ -138,6 +143,9 @@ fn reject(command: Command, message: &str) {
             let _ = reply.send(Err(error()));
         }
         Command::LoadIncident(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::TopGraph(_, _, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::Save(_, _, reply) => {
@@ -367,6 +375,80 @@ fn relation_from_row(row: &sqlx::postgres::PgRow) -> Result<StoredRelation> {
             valid_to: parse_date(row.try_get("valid_to").map_err(db_error)?)?,
         },
     })
+}
+
+/// Bounded graph view: the best-connected entities and their incident edges.
+///
+/// The WebUI graph page needs a few hundred nodes, not the whole corpus. The
+/// degrees are computed in SQL, so the transfer and the memory follow
+/// `max_nodes`, not the number of stored rows.
+async fn top_graph(
+    pool: &PgPool,
+    workspace: &str,
+    max_nodes: usize,
+    max_edges: usize,
+) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
+    let name_rows = sqlx::query(
+        "with endpoint as (
+             select src as name from rustrag_graph_relation where workspace = $1
+             union all
+             select tgt as name from rustrag_graph_relation where workspace = $1
+         )
+         select name, count(*) as degree
+         from endpoint
+         group by name
+         order by degree desc, name
+         limit $2",
+    )
+    .bind(workspace)
+    .bind(max_nodes as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let names: Vec<String> = name_rows
+        .iter()
+        .map(|row| row.try_get("name").map_err(db_error))
+        .collect::<std::result::Result<_, _>>()?;
+    if names.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let entity_rows = sqlx::query(
+        "select name, document_id, entity_type, description, source_ids, file_path,
+                valid_from, valid_to
+         from rustrag_graph_occurrence
+         where workspace = $1 and name = any($2)
+         order by ord",
+    )
+    .bind(workspace)
+    .bind(&names)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+    let relation_rows = sqlx::query(
+        "select src, tgt, document_id, description, keywords, weight, source_ids,
+                file_path, valid_from, valid_to
+         from rustrag_graph_relation
+         where workspace = $1 and (src = any($2) or tgt = any($2))
+         order by ord
+         limit $3",
+    )
+    .bind(workspace)
+    .bind(&names)
+    .bind(max_edges as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(db_error)?;
+
+    let entities = entity_rows
+        .iter()
+        .map(entity_from_row)
+        .collect::<Result<Vec<_>>>()?;
+    let relations = relation_rows
+        .iter()
+        .map(relation_from_row)
+        .collect::<Result<Vec<_>>>()?;
+    Ok((entities, relations))
 }
 
 async fn save(

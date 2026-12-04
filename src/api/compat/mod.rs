@@ -308,47 +308,51 @@ async fn login(State(state): State<AppState>, request: Request) -> Response {
         Ok(body) => body,
         Err(_) => return ApiError::bad_request("login body is too large").into_response(),
     };
-    let credential = login_credential(&body);
-    match credential {
-        Some(password) => auth::login_response(&state, &password),
-        None => ApiError::unauthorized("credential is required").into_response(),
+    let (username, credential) = login_credentials(&body);
+    if let Some(username) = username {
+        if username != "api" {
+            if let Some(response) = auth::login_user(&state, &username, &credential) {
+                return response;
+            }
+        }
+    }
+    match credential.is_empty() {
+        false => auth::login_response(&state, &credential),
+        true => ApiError::unauthorized("credential is required").into_response(),
     }
 }
 
-/// Pull the password/API key out of a JSON or form-encoded login body.
-fn login_credential(body: &[u8]) -> Option<String> {
+/// Pull the optional username and the password/API key out of a login body.
+fn login_credentials(body: &[u8]) -> (Option<String>, String) {
     if let Ok(value) = serde_json::from_slice::<Value>(body) {
-        for key in ["password", "api_key", "token", "access_token"] {
-            if let Some(value) = value.get(key).and_then(Value::as_str) {
-                let value = value.trim();
-                if !value.is_empty() {
-                    return Some(value.to_string());
-                }
-            }
-        }
-        return value
+        let username = value
             .get("username")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string);
+        let credential = ["password", "api_key", "token", "access_token"]
+            .iter()
+            .find_map(|key| value.get(*key).and_then(Value::as_str))
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        return (username, credential);
     }
     let text = String::from_utf8_lossy(body);
     let mut username = None;
-    let mut credential = None;
+    let mut credential = String::new();
     for pair in text.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         let key = form_decode(key);
         let value = form_decode(value);
         match key.as_str() {
-            "password" | "api_key" | "token" if !value.is_empty() => {
-                credential = Some(value);
-            }
+            "password" | "api_key" | "token" if !value.is_empty() => credential = value,
             "username" if !value.is_empty() => username = Some(value),
             _ => {}
         }
     }
-    credential.or(username)
+    (username, credential)
 }
 
 /// Decode one `application/x-www-form-urlencoded` component.

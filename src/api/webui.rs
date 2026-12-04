@@ -28,7 +28,7 @@ const BUNDLE: &[u8] = include_bytes!("../../data/webui.bundle.gz");
 /// header per request; the client only persists the choice and reloads. Every
 /// node is built with `textContent`/`createElement`, so a workspace name is
 /// never interpolated into HTML.
-const RUNTIME_CONFIG: &str = r#"<script>
+const RUNTIME_CONFIG: &str = r##"<script>
 window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};
 (function () {
   var STORAGE_KEY = "rustrag.workspace";
@@ -69,6 +69,30 @@ window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rus
   }
   function buildSwitcher() {
     if (typeof window.fetch !== "function" || typeof document.createElement !== "function") { return; }
+    if (!document.getElementById("rustrag-admin-link")) {
+      var admin = document.createElement("a");
+      admin.id = "rustrag-admin-link";
+      admin.href = "/admin";
+      admin.textContent = "⚙";
+      admin.title = "Настройки и пользователи";
+      admin.setAttribute("aria-label", "Настройки и пользователи");
+      admin.style.position = "fixed";
+      admin.style.top = "8px";
+      admin.style.right = "120px";
+      admin.style.zIndex = "2147483647";
+      admin.style.width = "26px";
+      admin.style.height = "26px";
+      admin.style.borderRadius = "13px";
+      admin.style.display = "flex";
+      admin.style.alignItems = "center";
+      admin.style.justifyContent = "center";
+      admin.style.background = "#101426";
+      admin.style.color = "#e8c547";
+      admin.style.border = "1px solid #26304a";
+      admin.style.textDecoration = "none";
+      admin.style.fontSize = "15px";
+      document.body.appendChild(admin);
+    }
     window.fetch("/workspaces").then(function (response) {
       if (!response.ok) { return null; }
       return response.json();
@@ -120,7 +144,7 @@ window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rus
     buildSwitcher();
   }
 })();
-</script>"#;
+</script>"##;
 
 struct Asset {
     data: Vec<u8>,

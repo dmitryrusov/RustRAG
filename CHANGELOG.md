@@ -2,6 +2,31 @@
 
 All notable changes to RustRAG are documented here.
 
+## 0.65.0
+
+WebUI fixes and an admin page.
+
+### WebUI
+
+- The interface is RustRAG's: the page title, the sidebar brand and the icon
+  and favicon no longer show LightRAG.
+- The document list shows one record per source edition. A bulk import that
+  posts one document in batches reuses the document id derived from the source
+  and its validity window, instead of creating a document per batch.
+- The graph page works on a PostgreSQL-backed workspace: `/graphs` returns a
+  bounded slice (the best-connected nodes and their edges) instead of requiring
+  the whole graph in memory. The Neo4j backend keeps its in-memory fallback.
+
+### Admin
+
+- `/admin` adds settings and user management.
+- Users are stored next to the workspaces, with PBKDF2-HMAC-SHA256 password
+  hashes (120 000 iterations), `admin` and `viewer` roles, and login by
+  username and password. The legacy API token remains an admin credential, so
+  existing deployments keep working.
+- Query defaults (`mode`, `top_k`, `chunk_top_k`, `threshold`) are editable.
+  They apply only when a request does not name the field.
+
 ## 0.64.1
 
 Deployment fix for the reindex service.

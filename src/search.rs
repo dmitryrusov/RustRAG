@@ -733,7 +733,13 @@ pub(crate) fn cmd_serve(args: ServeArgs) -> Result<()> {
     };
     let lemmatizer = rustrag::Lemmatizer::configured();
     let analyzer = rustrag::Analyzer::new(lemmatizer).with_phrases(args.phrases);
+    let data_dir = std::env::var("RUSTRAG_DATA_DIR")
+        .ok()
+        .map(std::path::PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| registry.root().to_path_buf());
     let mut state = rustrag::api::AppState::new(registry, analyzer)
+        .with_admin(&data_dir)
         .with_llm_concurrency(args.llm_concurrency)
         .with_gleaning(args.llm_gleaning)
         .with_api_token(rustrag::api::token_from_env()?)?;

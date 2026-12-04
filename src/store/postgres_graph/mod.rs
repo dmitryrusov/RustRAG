@@ -48,6 +48,12 @@ enum Command {
         Option<Date>,
         Sender<Result<Vec<StoredRelation>>>,
     ),
+    /// Best-connected entities and their incident edges, for the UI graph.
+    TopGraph(
+        usize,
+        usize,
+        Sender<Result<(Vec<StoredEntity>, Vec<StoredRelation>)>>,
+    ),
     Save(Vec<StoredEntity>, Vec<StoredRelation>, Sender<Result<()>>),
     Delete(Sender<Result<()>>),
     Shutdown,
@@ -134,6 +140,15 @@ impl PgGraphStore {
     ) -> Result<Vec<StoredRelation>> {
         let names = names.to_vec();
         self.ask(|reply| Command::LoadIncident(names, as_of, reply))
+    }
+
+    /// Best-connected entities and their incident edges.
+    pub(super) fn top_graph(
+        &self,
+        max_nodes: usize,
+        max_edges: usize,
+    ) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
+        self.ask(|reply| Command::TopGraph(max_nodes, max_edges, reply))
     }
 
     /// Reconcile the workspace graph.

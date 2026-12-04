@@ -1051,6 +1051,74 @@ impl Workspace {
         self.graph.as_ref().map(GraphStore::location)
     }
 
+    /// Graph rows for a bounded UI view.
+    ///
+    /// A workspace with an in-memory graph returns its rows. A workspace whose
+    /// graph lives in PostgreSQL returns the best-connected `max_nodes` and
+    /// their incident edges, or a `max_depth` expansion around `label`. The
+    /// cost follows the bounds, not the corpus, so the WebUI graph page works
+    /// on a full GOST collection without loading millions of rows.
+    ///
+    /// Neo4j is not used by this project any more; the slice is empty for it.
+    pub fn graph_slice(
+        &self,
+        label: Option<&str>,
+        max_depth: usize,
+        max_nodes: usize,
+    ) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
+        if !self.entities.is_empty() || !self.relations.is_empty() {
+            return Ok((self.entities.clone(), self.relations.clone()));
+        }
+        let Some(graph) = self.graph.as_ref() else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let max_nodes = max_nodes.clamp(1, 5000);
+        match label {
+            None | Some("") | Some("*") => {
+                graph.top_graph(max_nodes, max_nodes.saturating_mul(8))
+            }
+            Some(name) => {
+                let mut entities = graph.load_names(&[name.to_string()], None)?;
+                let mut relations: Vec<StoredRelation> = Vec::new();
+                let mut seen_relations: std::collections::HashSet<(String, String, String)> =
+                    std::collections::HashSet::new();
+                let mut frontier = vec![name.to_string()];
+                let mut seen: std::collections::HashSet<String> =
+                    frontier.iter().cloned().collect();
+                for _ in 0..max_depth.clamp(1, 10) {
+                    let incident = graph.load_incident(&frontier, None)?;
+                    for relation in incident {
+                        let key = (
+                            relation.src.clone(),
+                            relation.tgt.clone(),
+                            relation.document_id.clone().unwrap_or_default(),
+                        );
+                        if seen_relations.insert(key) {
+                            relations.push(relation);
+                        }
+                    }
+                    let mut next = Vec::new();
+                    for relation in &relations {
+                        for neighbour in [&relation.src, &relation.tgt] {
+                            if seen.len() >= max_nodes {
+                                break;
+                            }
+                            if seen.insert(neighbour.clone()) {
+                                next.push(neighbour.clone());
+                            }
+                        }
+                    }
+                    if next.is_empty() {
+                        break;
+                    }
+                    entities.extend(graph.load_names(&next, None)?);
+                    frontier = next;
+                }
+                Ok((entities, relations))
+            }
+        }
+    }
+
     /// True for a date-filtered, read-only view.
     ///
     /// Such a view is opened by [`Workspace::open_postgres_visible`] for a
