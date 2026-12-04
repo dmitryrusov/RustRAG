@@ -60,6 +60,13 @@ impl ApiError {
         }
     }
 
+    pub(crate) fn too_many_requests(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: message.into(),
+        }
+    }
+
     pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -99,12 +106,19 @@ impl IntoResponse for ApiError {
         struct Body {
             error: String,
         }
-        (
+        let retry = self.status == StatusCode::TOO_MANY_REQUESTS;
+        let mut response = (
             self.status,
             Json(Body {
                 error: self.message,
             }),
         )
-            .into_response()
+            .into_response();
+        if retry {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, "5".parse().unwrap());
+        }
+        response
     }
 }

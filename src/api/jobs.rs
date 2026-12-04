@@ -75,6 +75,14 @@ impl DocumentInput {
         }
     }
 
+    /// Bytes the input holds in memory while it waits.
+    fn size(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::File { bytes, .. } => bytes.len(),
+        }
+    }
+
     fn as_text(&self) -> &str {
         match self {
             Self::Text(text) => text,
@@ -108,6 +116,8 @@ pub(crate) struct IndexJob {
     pub(crate) use_llm: bool,
     /// Cancellations requested before the job was queued; a later one cancels it.
     pub(crate) epoch: u64,
+    /// Bytes counted against the queue limit while the job waits.
+    pub(crate) queued_bytes: Option<usize>,
 }
 
 impl IndexJob {
@@ -176,13 +186,46 @@ pub(crate) struct PipelineQueue {
     worker: Mutex<Option<JoinHandle<()>>>,
     state: Mutex<PipelineState>,
     sequence: AtomicU64,
+    limits: QueueLimits,
+    queued: Mutex<(usize, usize)>,
+}
+
+/// What may wait in the queue: documents and the bytes of their input.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueueLimits {
+    pub(crate) jobs: usize,
+    pub(crate) bytes: usize,
+}
+
+impl QueueLimits {
+    /// `RUSTRAG_QUEUE_JOBS` (256) and `RUSTRAG_QUEUE_MB` (512).
+    pub(crate) fn from_env() -> Self {
+        let number = |name: &str, default: usize| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(default)
+        };
+        Self {
+            jobs: number("RUSTRAG_QUEUE_JOBS", 256),
+            bytes: number("RUSTRAG_QUEUE_MB", 512) * 1024 * 1024,
+        }
+    }
 }
 
 impl PipelineQueue {
     /// Create an idle queue. The worker starts on the first submission.
     pub(crate) fn new() -> Self {
+        Self::with_limits(QueueLimits::from_env())
+    }
+
+    /// Create an idle queue with explicit limits.
+    pub(crate) fn with_limits(limits: QueueLimits) -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
         Self {
+            limits,
+            queued: Mutex::new((0, 0)),
             sender,
             receiver: Mutex::new(Some(receiver)),
             started: AtomicBool::new(false),
@@ -240,6 +283,48 @@ impl PipelineQueue {
             Some(handle) => tokio::time::timeout(limit, handle).await.is_ok(),
             None => true,
         }
+    }
+
+    /// Count `jobs` documents of `bytes` input against the limits.
+    ///
+    /// A request that is alone in the queue is always taken, whatever its size:
+    /// the body limit already bounds it, and refusing it would make it
+    /// impossible to send.
+    pub(crate) fn admit(&self, jobs: usize, bytes: usize) -> bool {
+        let mut queued = self.lock_queued();
+        let empty = queued.0 == 0;
+        if !empty && (queued.0 + jobs > self.limits.jobs || queued.1 + bytes > self.limits.bytes) {
+            return false;
+        }
+        queued.0 += jobs;
+        queued.1 += bytes;
+        true
+    }
+
+    /// Take back what [`PipelineQueue::admit`] counted.
+    pub(crate) fn release(&self, jobs: usize, bytes: usize) {
+        let mut queued = self.lock_queued();
+        queued.0 = queued.0.saturating_sub(jobs);
+        queued.1 = queued.1.saturating_sub(bytes);
+    }
+
+    /// A job left the queue (the worker took it or the queue was drained).
+    pub(crate) fn dequeued(&self, job: &IndexJob) {
+        if let Some(bytes) = job.queued_bytes {
+            self.release(1, bytes);
+        }
+    }
+
+    /// True when a new request would be refused: checked before a body is read.
+    pub(crate) fn is_full(&self) -> bool {
+        let queued = self.lock_queued();
+        queued.0 >= self.limits.jobs || queued.1 >= self.limits.bytes
+    }
+
+    fn lock_queued(&self) -> std::sync::MutexGuard<'_, (usize, usize)> {
+        self.queued
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Queue a job; `false` when the worker has stopped.
@@ -392,9 +477,30 @@ pub(crate) async fn enqueue(
             options: document.options,
             use_llm,
             epoch: 0,
+            queued_bytes: None,
         });
     }
 
+    let bytes: usize = jobs.iter().map(|job| job.input.size()).sum();
+    if !state.pipeline.admit(jobs.len(), bytes) {
+        return Err(ApiError::too_many_requests(
+            "the indexing queue is full; retry when it has drained",
+        ));
+    }
+    for job in &mut jobs {
+        job.queued_bytes = Some(job.input.size());
+    }
+    let count = jobs.len();
+    let result = queue(state, workspace, jobs).await;
+    if result.is_err() {
+        state.pipeline.release(count, bytes);
+    }
+    result?;
+    Ok(track_id)
+}
+
+/// Write the `pending` rows and hand the jobs to the worker.
+async fn queue(state: &AppState, workspace: &str, jobs: Vec<IndexJob>) -> Result<(), ApiError> {
     state.ensure_worker();
     state.recover_workspace(workspace).await?;
 
@@ -435,7 +541,27 @@ pub(crate) async fn enqueue(
             ));
         }
     }
-    Ok(track_id)
+    Ok(())
+}
+
+/// Refuses a request while the queue is full, before its body is read.
+pub(crate) struct QueueOpen;
+
+impl axum::extract::FromRequestParts<AppState> for QueueOpen {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        _parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        if state.pipeline.is_full() {
+            Err(ApiError::too_many_requests(
+                "the indexing queue is full; retry when it has drained",
+            ))
+        } else {
+            Ok(Self)
+        }
+    }
 }
 
 /// Worker loop; sees every job in submission order.
@@ -452,6 +578,7 @@ pub(crate) async fn run(state: AppState, mut receiver: UnboundedReceiver<IndexJo
                 None => return,
             },
         };
+        state.pipeline.dequeued(&job);
         if state.pipeline.is_stopping() {
             fail(&state, &job, STOPPED).await;
             state
@@ -477,6 +604,7 @@ const STOPPED: &str =
 async fn drain_on_stop(state: &AppState, receiver: &mut UnboundedReceiver<IndexJob>) {
     receiver.close();
     while let Ok(job) = receiver.try_recv() {
+        state.pipeline.dequeued(&job);
         fail(state, &job, STOPPED).await;
         state
             .pipeline
@@ -1049,6 +1177,7 @@ mod tests {
             options: IndexOptions::default(),
             use_llm: false,
             epoch: 0,
+            queued_bytes: None,
         }
     }
 
@@ -1206,5 +1335,74 @@ mod tests {
         let out = append_descriptions(&text, &records);
         assert!(out.contains("Печать \\| герб вторая строка"), "{out}");
         assert!(!out.contains('\n'), "{out}");
+    }
+
+    #[test]
+    fn the_queue_counts_documents_and_bytes() {
+        let queue = PipelineQueue::with_limits(QueueLimits {
+            jobs: 2,
+            bytes: 100,
+        });
+        // A request alone in the queue is taken whatever its size.
+        assert!(queue.admit(5, 1000));
+        assert!(queue.is_full());
+        assert!(!queue.admit(1, 1));
+        let mut job = queued("a");
+        job.queued_bytes = Some(1000);
+        queue.release(4, 0);
+        queue.dequeued(&job);
+        assert!(!queue.is_full());
+        assert!(queue.admit(1, 60));
+        assert!(!queue.admit(1, 60), "bytes are over the limit");
+        assert!(queue.admit(1, 40));
+        assert!(!queue.admit(1, 0), "documents are over the limit");
+        queue.release(2, 100);
+        assert!(queue.admit(2, 100));
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_refuses_with_429_and_leaves_no_rows() {
+        use axum::extract::FromRequestParts;
+        use axum::response::IntoResponse;
+
+        let (state, root) = stop_state("full-queue");
+        let state = state.with_queue_limit(1, usize::MAX);
+        // One document is waiting.
+        assert!(state.pipeline.admit(1, 10));
+        let documents = vec![PendingDocument {
+            input: DocumentInput::Text("второй документ".into()),
+            source: "second.txt".into(),
+            metadata: DocumentMeta::default(),
+            options: IndexOptions::default(),
+        }];
+        let error = enqueue(&state, "demo", "track-full".into(), documents, false)
+            .await
+            .expect_err("the queue is full");
+        let response = error.into_response();
+        assert_eq!(response.status(), axum::http::StatusCode::TOO_MANY_REQUESTS);
+        assert!(response
+            .headers()
+            .contains_key(axum::http::header::RETRY_AFTER));
+        let handle = state.handle("demo").await.ok().unwrap();
+        assert!(handle.read().await.doc_statuses().is_empty());
+
+        let (mut parts, ()) = axum::http::Request::new(()).into_parts();
+        let gate = QueueOpen::from_request_parts(&mut parts, &state).await;
+        assert!(gate.is_err());
+
+        // Once the waiting document is taken, the same request is accepted and
+        // its bytes are counted until the worker takes it.
+        state.pipeline.release(1, 10);
+        let documents = vec![PendingDocument {
+            input: DocumentInput::Text("второй документ".into()),
+            source: "second.txt".into(),
+            metadata: DocumentMeta::default(),
+            options: IndexOptions::default(),
+        }];
+        assert!(enqueue(&state, "demo", "track-ok".into(), documents, false)
+            .await
+            .is_ok());
+        state.pipeline.request_stop();
+        let _ = std::fs::remove_dir_all(root);
     }
 }

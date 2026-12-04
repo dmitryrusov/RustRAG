@@ -370,6 +370,7 @@ async fn enqueue(
 /// worker's `parsing` stage, so a large binary is never decoded as UTF-8.
 pub(super) async fn upload(
     State(state): State<AppState>,
+    _queue: jobs::QueueOpen,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
@@ -379,13 +380,13 @@ pub(super) async fn upload(
         .unwrap_or_default();
     let boundary = multipart::boundary(content_type).map_err(ApiError::bad_request)?;
     let parts = multipart::parse(&body, &boundary).map_err(ApiError::bad_request)?;
+    drop(body);
     let part = parts
-        .iter()
+        .into_iter()
         .find(|part| part.name.as_deref() == Some("file") || part.filename.is_some())
         .ok_or_else(|| ApiError::bad_request("multipart body has no file part"))?;
     let filename = part
         .filename
-        .clone()
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| "upload.txt".to_string());
     let extension = filename
@@ -408,10 +409,10 @@ pub(super) async fn upload(
     let input = if parse::needs_parser(&extension) {
         DocumentInput::File {
             filename: filename.clone(),
-            bytes: part.data.clone(),
+            bytes: part.data,
         }
     } else {
-        let text = String::from_utf8(part.data.clone()).map_err(|_| {
+        let text = String::from_utf8(part.data).map_err(|_| {
             ApiError::bad_request("uploaded file is not UTF-8 text; convert it before uploading")
         })?;
         let text = text.trim_start_matches('\u{feff}').to_string();

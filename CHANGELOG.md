@@ -244,6 +244,17 @@ All notable changes to RustRAG are documented here.
   deleted. The old statement checked every name and, on a freshly written
   graph without statistics, ran as a nested loop over all edges.
 
+### Indexing queue
+
+- What waits for the indexing worker is limited: 256 documents and 512 MB of
+  input (`RUSTRAG_QUEUE_JOBS`, `RUSTRAG_QUEUE_MB`). A request that would exceed
+  the limit gets 429 with `Retry-After`, and no status row is written. A request
+  that finds the queue empty is always taken. `POST /documents/upload` refuses
+  before it reads the body when the queue is full, so a burst of large uploads
+  no longer piles up in memory. The queue used to be unbounded.
+- An upload keeps one copy of the file in memory instead of three: the request
+  body is dropped after parsing and the parsed part is moved into the job.
+
 ### Login
 
 - The PBKDF2 hash of a login (about 100 ms) runs on the blocking pool, two at a

@@ -265,6 +265,16 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    /// Limit what waits for the indexing worker: `jobs` documents and `bytes`
+    /// of input (`RUSTRAG_QUEUE_JOBS` and `RUSTRAG_QUEUE_MB` by default).
+    pub fn with_queue_limit(mut self, jobs: usize, bytes: usize) -> Self {
+        self.pipeline = Arc::new(jobs::PipelineQueue::with_limits(jobs::QueueLimits {
+            jobs,
+            bytes,
+        }));
+        self
+    }
+
     /// Allow `attempts` failed logins at once for a username or an address and
     /// one more every `refill` (10 and 6 s by default).
     pub fn with_login_limit(mut self, attempts: u32, refill: std::time::Duration) -> Self {
