@@ -457,6 +457,17 @@ impl Workspace {
     pub(crate) fn file_info(root: impl AsRef<Path>) -> Result<Option<WorkspaceInfo>> {
         Ok(read_meta(root.as_ref())?.and_then(|meta| meta.info))
     }
+
+    /// Name of the committed generation of a file workspace.
+    ///
+    /// Every save by any process writes a new one, so a server that caches the
+    /// records compares it to learn that they changed. Empty for a version 1
+    /// workspace, which has no generations.
+    pub(crate) fn file_stamp(root: impl AsRef<Path>) -> Result<String> {
+        let meta = read_meta(root.as_ref())?
+            .ok_or_else(|| Error::Message("the directory is not a workspace".into()))?;
+        Ok(meta.generation.unwrap_or_default())
+    }
 }
 
 fn remove_if_present(path: &Path) -> Result<()> {

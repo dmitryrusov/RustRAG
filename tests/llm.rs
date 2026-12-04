@@ -536,6 +536,59 @@ async fn client_streams_text_deltas() {
     server.abort();
 }
 
+/// A body split after the first byte of character.
+async fn split_stream(body: String, character: &str) -> Response {
+    let bytes = body.into_bytes();
+    let cut = bytes
+        .windows(character.len())
+        .position(|window| window == character.as_bytes())
+        .unwrap()
+        + 1;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(1);
+    tokio::spawn(async move {
+        let _ = tx.send(Ok(Bytes::copy_from_slice(&bytes[..cut]))).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = tx.send(Ok(Bytes::copy_from_slice(&bytes[cut..]))).await;
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .body(Body::from_stream(ReceiverStream::new(rx)))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_character_split_between_network_chunks_is_kept() {
+    let sse = |_: Json<Value>| async {
+        let payload = json!({"choices": [{"delta": {"content": "Сталь"}}]});
+        split_stream(format!("data: {payload}\n\ndata: [DONE]\n\n"), "\u{421}").await
+    };
+    let ndjson = |_: Json<Value>| async {
+        let payload = json!({"message": {"content": "Сталь"}, "done": true});
+        split_stream(format!("{payload}\n"), "\u{421}").await
+    };
+    let app = Router::new()
+        .route("/v1/chat/completions", post(sse))
+        .route("/api/chat", post(ndjson));
+    let (base_url, server) = spawn_router(app).await;
+
+    for (url, kind) in [
+        (format!("{base_url}/v1"), ChatKind::OpenAi),
+        (base_url.clone(), ChatKind::Ollama),
+    ] {
+        let client = ChatClient::new(LlmConfig::new(url, "mock-model").with_kind(kind)).unwrap();
+        let mut deltas = String::new();
+        let answer = client
+            .stream_complete("system", "hello", |delta| deltas.push_str(delta))
+            .await
+            .unwrap();
+        assert_eq!(answer.text, "Сталь", "{kind:?}");
+        assert_eq!(deltas, "Сталь", "{kind:?}");
+        assert!(answer.error.is_none(), "{kind:?}");
+    }
+    server.abort();
+}
+
 #[tokio::test]
 async fn parallel_extraction_keeps_chunk_order() {
     let mock = Mock::concurrent("ok", 60);

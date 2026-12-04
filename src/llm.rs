@@ -993,6 +993,31 @@ impl ChatClient {
     }
 }
 
+/// Bytes of a streamed body, cut into lines before they are decoded.
+///
+/// A network chunk can end inside a multi-byte character, so a chunk is never
+/// decoded on its own: a line is decoded once its `\n` has arrived.
+#[derive(Default)]
+struct LineBuffer(Vec<u8>);
+
+impl LineBuffer {
+    fn push(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    /// The next complete line, with its `\n`.
+    fn next_line(&mut self) -> Option<String> {
+        let position = self.0.iter().position(|byte| *byte == b'\n')?;
+        let line: Vec<u8> = self.0.drain(..=position).collect();
+        Some(String::from_utf8_lossy(&line).into_owned())
+    }
+
+    /// What is left after the last `\n`.
+    fn rest(&mut self) -> String {
+        String::from_utf8_lossy(&std::mem::take(&mut self.0)).into_owned()
+    }
+}
+
 /// Read the response body as SSE and forward each text delta.
 ///
 /// OpenAI and Azure share the `choices[].delta` shape; Anthropic and Gemini have
@@ -1007,22 +1032,22 @@ async fn consume_sse<F>(
 where
     F: FnMut(&str),
 {
-    let mut buffer = String::new();
+    let mut buffer = LineBuffer::default();
     loop {
         let chunk = response.chunk().await.map_err(|error| error.to_string())?;
         let Some(bytes) = chunk else {
             break;
         };
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(position) = buffer.find('\n') {
-            let line: String = buffer.drain(..=position).collect();
+        buffer.push(&bytes);
+        while let Some(line) = buffer.next_line() {
             if process_stream_line(kind, &line, full, emitted, on_delta)? {
                 return Ok(());
             }
         }
     }
-    if !buffer.trim().is_empty() {
-        process_stream_line(kind, &buffer, full, emitted, on_delta)?;
+    let rest = buffer.rest();
+    if !rest.trim().is_empty() {
+        process_stream_line(kind, &rest, full, emitted, on_delta)?;
     }
     Ok(())
 }
@@ -1061,22 +1086,22 @@ async fn consume_ollama<F>(
 where
     F: FnMut(&str),
 {
-    let mut buffer = String::new();
+    let mut buffer = LineBuffer::default();
     loop {
         let chunk = response.chunk().await.map_err(|error| error.to_string())?;
         let Some(bytes) = chunk else {
             break;
         };
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(position) = buffer.find('\n') {
-            let line: String = buffer.drain(..=position).collect();
+        buffer.push(&bytes);
+        while let Some(line) = buffer.next_line() {
             if process_ollama_line(&line, full, emitted, on_delta)? {
                 return Ok(());
             }
         }
     }
-    if !buffer.trim().is_empty() {
-        process_ollama_line(&buffer, full, emitted, on_delta)?;
+    let rest = buffer.rest();
+    if !rest.trim().is_empty() {
+        process_ollama_line(&rest, full, emitted, on_delta)?;
     }
     Ok(())
 }
@@ -1698,6 +1723,29 @@ mod tests {
         assert!(client.is_err());
         let client = ChatClient::new(LlmConfig::new("http://localhost", ""));
         assert!(client.is_err());
+    }
+
+    #[test]
+    fn lines_survive_a_cut_at_any_byte() {
+        let text = "data: Сталь, ЖЕЛЕЗО\n\ndata: Ещё строка\n";
+        let bytes = text.as_bytes();
+        for cut in 0..=bytes.len() {
+            let mut buffer = LineBuffer::default();
+            let mut lines = Vec::new();
+            for part in [&bytes[..cut], &bytes[cut..]] {
+                buffer.push(part);
+                while let Some(line) = buffer.next_line() {
+                    lines.push(line);
+                }
+            }
+            assert_eq!(lines.concat(), text, "cut at {cut}");
+            assert_eq!(lines.len(), 3, "cut at {cut}");
+            assert!(buffer.rest().is_empty());
+        }
+        let mut buffer = LineBuffer::default();
+        buffer.push("без перевода".as_bytes());
+        assert!(buffer.next_line().is_none());
+        assert_eq!(buffer.rest(), "без перевода");
     }
 
     #[test]

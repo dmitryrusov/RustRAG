@@ -460,7 +460,7 @@ scripts and compare against golden files.
 | `GET /documents/status_counts` | Status counters. |
 | `GET /documents/track_status/{id}` | Document status rows. |
 | `POST /documents/scan` | Scan a server-side directory. |
-| `POST /documents/reprocess_failed` | Retry failed documents. |
+| `POST /documents/reprocess_failed` | Retry failed documents whose file is still under the input directory. |
 | `POST /query`, `POST /query/data` | Answer or retrieval data. |
 | `POST /query/stream` | Streaming answer over NDJSON. |
 | `GET /graphs`, `/graph/*` | Graph reads and manual graph edits. |
@@ -746,7 +746,9 @@ implementation, not a line-by-line port of the Python server.
   quality matters.
 - Community detection, GraphRAG-style community reports and LightRAG's evaluation suite are
   not implemented.
-- The file backend assumes a single writer. PostgreSQL is the shared-storage option.
+- The file backend assumes a single writer. PostgreSQL is the shared-storage option. A server
+  that only reads (ustrag --vector-ann) notices a save by ustrag-reindex within two seconds
+  and reloads the workspace; it refuses its own write requests with 409.
 - Python plugins and custom LightRAG storage adapters cannot be loaded into the Rust binary.
 
 ### Interoperability strategy

@@ -185,6 +185,127 @@ async fn ann_queries_reuse_one_open_workspace() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[tokio::test]
+async fn a_query_only_server_refuses_writes_before_touching_state() {
+    let root = temp_workspace("query-only");
+    let registry = WorkspaceRegistry::new(&root)
+        .unwrap()
+        .with_vectors(rustrag::store::VectorStoreConfig::new("http://127.0.0.1:1"))
+        .with_vector_ann(8);
+    let probe = registry.clone();
+    let analyzer = Analyzer::new(Lemmatizer::new(None));
+    let app = router(AppState::new(registry, analyzer).with_default_workspace("demo"));
+
+    for (method, uri, body) in [
+        ("POST", "/documents/text", Some(json!({"text": "Должник."}))),
+        ("POST", "/documents/scan", None),
+        ("POST", "/documents/reprocess_failed", None),
+        ("DELETE", "/documents", None),
+        (
+            "POST",
+            "/graph/entity/create",
+            Some(json!({"entity_name": "A", "entity_data": {}})),
+        ),
+        (
+            "POST",
+            "/workspaces/demo/index",
+            Some(json!({"source": "a.txt", "text": "Должник."})),
+        ),
+        ("POST", "/workspaces/demo/save", None),
+    ] {
+        let (status, body) = call(&app, method, uri, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {body}");
+        assert!(
+            body["error"].as_str().unwrap().contains("query-only"),
+            "{body}"
+        );
+    }
+    assert_eq!(probe.opened(), 0, "a refused write must not open anything");
+    let (status, _) = call(&app, "GET", "/health", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn a_save_by_another_process_is_seen_by_the_next_query() {
+    let root = temp_workspace("external-writer");
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let analyzer = Analyzer::new(Lemmatizer::new(None));
+    let app = router(
+        AppState::new(registry, analyzer)
+            .with_default_workspace("demo")
+            .with_cache_ttl(std::time::Duration::ZERO),
+    );
+    let query =
+        |text: &'static str| json!({"query": text, "as_of": "2021-01-01", "all_dates": false});
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/workspaces/demo/index",
+        Some(json!({
+            "source": "docs/a.txt",
+            "text": "Статья 395. Должник подлежит ответственности.",
+            "metadata": {"work": "gk_rf_395", "code": "gk_rf", "edition": "2020-01-01"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/workspaces/demo/query",
+        Some(query("должник")),
+    )
+    .await;
+    assert_eq!(body["bm25"].as_array().unwrap().len(), 1, "{body}");
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/workspaces/demo/query",
+        Some(query("арендатор")),
+    )
+    .await;
+    assert!(body["bm25"].as_array().unwrap().is_empty(), "{body}");
+
+    // `rustrag-reindex` is another process: it opens the directory itself.
+    let mut other = WorkspaceRegistry::new(&root).unwrap().open("demo").unwrap();
+    rustrag::store::index_document(
+        &mut other,
+        "Статья 614. Арендатор обязан своевременно вносить арендную плату.",
+        "docs/b.txt",
+        rustrag::DocumentMeta {
+            work: Some("gk_rf_614".into()),
+            code: Some("gk_rf".into()),
+            edition: Some(rustrag::Date::parse("2020-01-01").unwrap()),
+            ..rustrag::DocumentMeta::default()
+        },
+        &Analyzer::new(Lemmatizer::new(None)),
+        &rustrag::store::IndexOptions::default(),
+    )
+    .unwrap();
+    other.save().unwrap();
+
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/workspaces/demo/query",
+        Some(query("арендатор")),
+    )
+    .await;
+    assert_eq!(body["bm25"].as_array().unwrap().len(), 1, "{body}");
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/workspaces/demo/query",
+        Some(query("должник")),
+    )
+    .await;
+    assert_eq!(body["bm25"].as_array().unwrap().len(), 1, "{body}");
+    let _ = fs::remove_dir_all(&root);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_first_requests_open_the_workspace_once() {
     let root = temp_workspace("open-once");

@@ -953,7 +953,8 @@ impl Worker {
             "SELECT format, version, pipeline, vector_store, vector_collection,
                     graph_store, graph_workspace,
                     documents, chunks, entities, relations, vectors,
-                    earliest::text AS earliest, latest::text AS latest
+                    earliest::text AS earliest, latest::text AS latest,
+                    updated_at::text AS updated_at
              FROM rustrag_workspace WHERE workspace = $1",
         )
         .bind(&self.workspace)
@@ -985,6 +986,7 @@ impl Worker {
             vector_collection: meta.try_get::<Option<String>, _>("vector_collection")?,
             graph_store: meta.try_get::<Option<String>, _>("graph_store")?,
             graph_workspace: meta.try_get::<Option<String>, _>("graph_workspace")?,
+            stamp: meta.try_get::<String, _>("updated_at")?,
             info,
         }))
     }

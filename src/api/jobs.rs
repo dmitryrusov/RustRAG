@@ -106,6 +106,18 @@ pub(crate) struct IndexJob {
     pub(crate) options: IndexOptions,
     /// Use the configured provider for extraction.
     pub(crate) use_llm: bool,
+    /// Cancellations requested before the job was queued; a later one cancels it.
+    pub(crate) epoch: u64,
+}
+
+impl IndexJob {
+    /// The job without its input, enough to write a status row.
+    fn without_input(&self) -> Self {
+        Self {
+            input: DocumentInput::Text(String::new()),
+            ..self.clone()
+        }
+    }
 }
 
 /// Snapshot of the pipeline counters returned by `/documents/pipeline_status`.
@@ -121,7 +133,7 @@ pub(crate) struct PipelineSnapshot {
     pub(crate) batches: usize,
     /// Batches finished in the current run.
     pub(crate) cur_batch: usize,
-    /// Cancellation flag observed by the worker.
+    /// A cancellation is waiting for the queued documents to be failed.
     pub(crate) cancellation_requested: bool,
     /// Last human-readable message.
     pub(crate) latest_message: String,
@@ -133,6 +145,7 @@ pub(crate) struct PipelineSnapshot {
 #[derive(Default)]
 struct PipelineState {
     busy: bool,
+    cancel_pending: bool,
     job_name: String,
     docs: usize,
     batches: usize,
@@ -157,7 +170,7 @@ pub(crate) struct PipelineQueue {
     sender: UnboundedSender<IndexJob>,
     receiver: Mutex<Option<UnboundedReceiver<IndexJob>>>,
     started: AtomicBool,
-    cancelled: AtomicBool,
+    cancels: AtomicU64,
     stopping: AtomicBool,
     wake: Notify,
     worker: Mutex<Option<JoinHandle<()>>>,
@@ -173,7 +186,7 @@ impl PipelineQueue {
             sender,
             receiver: Mutex::new(Some(receiver)),
             started: AtomicBool::new(false),
-            cancelled: AtomicBool::new(false),
+            cancels: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             wake: Notify::new(),
             worker: Mutex::new(None),
@@ -230,7 +243,8 @@ impl PipelineQueue {
     }
 
     /// Queue a job; `false` when the worker has stopped.
-    pub(crate) fn submit(&self, job: IndexJob) -> bool {
+    pub(crate) fn submit(&self, mut job: IndexJob) -> bool {
+        job.epoch = self.cancels.load(Ordering::SeqCst);
         self.sender.send(job).is_ok()
     }
 
@@ -244,20 +258,20 @@ impl PipelineQueue {
         format!("track-{nanos:x}-{sequence:x}")
     }
 
-    /// Ask the worker to stop after the current document.
+    /// Cancel the documents queued so far; the one being processed finishes.
+    ///
+    /// Only jobs submitted before this call are cancelled. A flag would stay
+    /// set when nothing is left to cancel and fail the next upload.
     pub(crate) fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-        self.lock_state().message("cancellation requested");
+        self.cancels.fetch_add(1, Ordering::SeqCst);
+        let mut state = self.lock_state();
+        state.cancel_pending = state.busy;
+        state.message("cancellation requested");
     }
 
-    /// True when a cancellation is pending.
-    pub(crate) fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
-    /// Clear the cancellation flag after the queue has been drained.
-    pub(crate) fn clear_cancellation(&self) {
-        self.cancelled.store(false, Ordering::SeqCst);
+    /// True when a cancellation was requested after `job` was queued.
+    pub(crate) fn is_cancelled(&self, job: &IndexJob) -> bool {
+        self.cancels.load(Ordering::SeqCst) > job.epoch
     }
 
     /// Record that a job started.
@@ -275,6 +289,7 @@ impl PipelineQueue {
         state.message(message);
         if state.cur_batch >= state.docs {
             state.busy = false;
+            state.cancel_pending = false;
             state.job_name.clear();
         }
     }
@@ -306,7 +321,7 @@ impl PipelineQueue {
             docs: state.docs,
             batches: state.batches,
             cur_batch: state.cur_batch,
-            cancellation_requested: self.cancelled.load(Ordering::SeqCst),
+            cancellation_requested: state.cancel_pending,
             latest_message: state.latest_message.clone(),
             history: state.history.clone(),
         }
@@ -376,6 +391,7 @@ pub(crate) async fn enqueue(
             metadata: document.metadata,
             options: document.options,
             use_llm,
+            epoch: 0,
         });
     }
 
@@ -444,18 +460,10 @@ pub(crate) async fn run(state: AppState, mut receiver: UnboundedReceiver<IndexJo
             drain_on_stop(&state, &mut receiver).await;
             return;
         }
-        if state.pipeline.is_cancelled() {
-            let mut cancelled = vec![job];
-            while let Ok(next) = receiver.try_recv() {
-                cancelled.push(next);
-            }
-            for job in cancelled {
-                let source = job.source.clone();
-                fail(&state, &job, "cancelled by user").await;
-                state.pipeline.advance(format!("{source}: cancelled"));
-            }
-            state.pipeline.clear_cancellation();
-            state.pipeline.note("pipeline cancelled");
+        if state.pipeline.is_cancelled(&job) {
+            let source = job.source.clone();
+            fail(&state, &job, "cancelled by user").await;
+            state.pipeline.advance(format!("{source}: cancelled"));
             continue;
         }
         process(&state, job).await;
@@ -476,121 +484,120 @@ async fn drain_on_stop(state: &AppState, receiver: &mut UnboundedReceiver<IndexJ
     }
 }
 
-async fn process(state: &AppState, mut job: IndexJob) {
+/// Run one job and leave its status row and the counters settled.
+///
+/// The job always ends in `Processed` or `Failed` and `advance` runs once, so a
+/// failing stage cannot leave the pipeline busy. A stage that panics is caught
+/// at the task boundary and fails the job the same way.
+async fn process(state: &AppState, job: IndexJob) {
     state.pipeline.begin(&job.source);
+    let stub = job.without_input();
+    let task = tokio::spawn({
+        let state = state.clone();
+        async move {
+            let mut job = job;
+            let result = stages(&state, &mut job).await;
+            settle(&state, &job, result).await;
+        }
+    });
+    if let Err(error) = task.await {
+        let message = format!("indexing stopped unexpectedly: {error}");
+        settle(state, &stub, Err(message)).await;
+    }
+}
+
+/// Record how a job ended: the failure reason, or the chunk count.
+async fn settle(state: &AppState, job: &IndexJob, result: Result<usize, String>) {
+    match result {
+        Ok(chunks) => state
+            .pipeline
+            .advance(format!("{}: {chunks} chunks", job.source)),
+        Err(message) => {
+            fail(state, job, &message).await;
+            state.pipeline.advance(format!("{}: failed", job.source));
+        }
+    }
+}
+async fn stages(state: &AppState, job: &mut IndexJob) -> Result<usize, String> {
     if job.input.is_file() {
-        if let Err(error) = transition(state, &job, DocStatus::Parsing, None).await {
-            state.pipeline.advance(format!("{}: {error}", job.source));
-            return;
-        }
-        if let Err(error) = parse_file(state, &mut job).await {
-            fail(state, &job, &error).await;
-            state
-                .pipeline
-                .advance(format!("{}: parsing failed", job.source));
-            return;
-        }
+        transition(state, job, DocStatus::Parsing, None)
+            .await
+            .map_err(|error| error.to_string())?;
+        parse_file(state, job).await?;
     }
-    if let Err(error) = transition(state, &job, DocStatus::Processing, None).await {
-        state.pipeline.advance(format!("{}: {error}", job.source));
-        return;
-    }
+    let job = &*job;
+    transition(state, job, DocStatus::Processing, None)
+        .await
+        .map_err(|error| error.to_string())?;
 
     let text = job.input.as_text();
     let config = PipelineConfig::default()
         .with_llm_concurrency(state.llm_concurrency)
         .with_gleaning(state.gleaning);
     let result = if let Some(embedder) = state.embedder.clone() {
-        index_with_provider(state, &job, text, &config, &embedder).await
+        index_with_provider(state, job, text, &config, &embedder).await
     } else if job.use_llm {
-        let Some(client) = state.llm.clone() else {
-            fail(state, &job, "LLM is not configured").await;
-            return;
-        };
-        if let Err(error) = transition(state, &job, DocStatus::Analyzing, None).await {
-            state.pipeline.advance(format!("{}: {error}", job.source));
-            return;
-        }
-        match crate::pipeline::llm::prepare(
-            text,
-            &job.source,
-            job.metadata.clone(),
-            &state.analyzer,
-            &job.options,
-            config.clone(),
-            &client,
-        )
-        .await
-        {
-            Ok(prepared) => {
-                let handle = match state.handle(&job.workspace).await {
-                    Ok(handle) => handle,
-                    Err(error) => {
-                        fail(state, &job, &error.to_string()).await;
-                        return;
-                    }
-                };
-                let mut workspace = handle.write().await;
-                match crate::pipeline::llm::commit(
-                    &mut workspace,
-                    prepared,
-                    &state.analyzer,
-                    config,
-                ) {
-                    Ok(report) => workspace
-                        .save()
-                        .map(|()| report.pipeline.chunks)
-                        .map_err(ApiError::from),
-                    Err(error) => Err(ApiError::from(error)),
-                }
-            }
-            Err(error) => Err(ApiError::from(error)),
-        }
+        index_with_llm(state, job, text, config).await
     } else {
-        let handle = match state.handle(&job.workspace).await {
-            Ok(handle) => handle,
-            Err(error) => {
-                fail(state, &job, &error.to_string()).await;
-                return;
-            }
-        };
-        let mut workspace = handle.write().await;
-        match pipeline_index_document(
-            &mut workspace,
-            text,
-            &job.source,
-            job.metadata.clone(),
-            &state.analyzer,
-            &job.options,
-            config,
-        ) {
-            Ok(report) => workspace
-                .save()
-                .map(|()| report.chunks)
-                .map_err(ApiError::from),
-            Err(error) => Err(ApiError::from(error)),
-        }
+        index_with_rules(state, job, text, config).await
     };
-
-    match result {
-        Ok(chunks) => {
-            if let Err(error) = transition(state, &job, DocStatus::Processed, None).await {
-                state.pipeline.note(format!(
-                    "{}: indexed, but the status was not saved: {error}",
-                    job.source
-                ));
-            }
-            state
-                .pipeline
-                .advance(format!("{}: {chunks} chunks", job.source));
-        }
-        Err(error) => {
-            fail(state, &job, &error.to_string()).await;
-            state.pipeline.advance(format!("{}: failed", job.source));
-        }
+    let chunks = result.map_err(|error| error.to_string())?;
+    if let Err(error) = transition(state, job, DocStatus::Processed, None).await {
+        state.pipeline.note(format!(
+            "{}: indexed, but the status was not saved: {error}",
+            job.source
+        ));
     }
+    Ok(chunks)
 }
 
+async fn index_with_llm(
+    state: &AppState,
+    job: &IndexJob,
+    text: &str,
+    config: PipelineConfig,
+) -> Result<usize, ApiError> {
+    let Some(client) = state.llm.clone() else {
+        return Err(ApiError::bad_request("LLM is not configured"));
+    };
+    transition(state, job, DocStatus::Analyzing, None).await?;
+    let prepared = crate::pipeline::llm::prepare(
+        text,
+        &job.source,
+        job.metadata.clone(),
+        &state.analyzer,
+        &job.options,
+        config.clone(),
+        &client,
+    )
+    .await?;
+    let handle = state.handle(&job.workspace).await?;
+    let mut workspace = handle.write().await;
+    let report = crate::pipeline::llm::commit(&mut workspace, prepared, &state.analyzer, config)?;
+    workspace.save()?;
+    Ok(report.pipeline.chunks)
+}
+
+async fn index_with_rules(
+    state: &AppState,
+    job: &IndexJob,
+    text: &str,
+    config: PipelineConfig,
+) -> Result<usize, ApiError> {
+    let handle = state.handle(&job.workspace).await?;
+    let mut workspace = handle.write().await;
+    let report = pipeline_index_document(
+        &mut workspace,
+        text,
+        &job.source,
+        job.metadata.clone(),
+        &state.analyzer,
+        &job.options,
+        config,
+    )?;
+    workspace.save()?;
+    Ok(report.chunks)
+}
 /// Run the configured parser and replace the raw input with its text.
 ///
 /// The status row moves from the provisional byte-hash id to the text id. A
@@ -1041,9 +1048,94 @@ mod tests {
             metadata: DocumentMeta::default(),
             options: IndexOptions::default(),
             use_llm: false,
+            epoch: 0,
         }
     }
 
+    async fn wait_terminal(state: &AppState, id: &str) -> DocStatusRecord {
+        for _ in 0..500 {
+            let handle = state.handle("demo").await.ok().expect("workspace handle");
+            let record = handle.read().await.doc_status(id).cloned();
+            if let Some(record) = record {
+                if matches!(record.status, DocStatus::Processed | DocStatus::Failed) {
+                    return record;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("document {id} did not finish");
+    }
+
+    #[tokio::test]
+    async fn a_cancel_cancels_only_the_jobs_queued_before_it() {
+        let (state, root) = stop_state("epoch");
+        let before = queued("before the cancel");
+        let after = queued("after the cancel");
+        let (before_id, after_id) = (before.id.clone(), after.id.clone());
+        assert!(state.pipeline.submit(before));
+        state.pipeline.cancel();
+        assert!(state.pipeline.submit(after));
+        state.ensure_worker();
+
+        let cancelled = wait_terminal(&state, &before_id).await;
+        assert_eq!(cancelled.status, DocStatus::Failed);
+        assert_eq!(cancelled.error_msg.as_deref(), Some("cancelled by user"));
+        let processed = wait_terminal(&state, &after_id).await;
+        assert_eq!(processed.status, DocStatus::Processed, "{processed:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_cancel_with_nothing_queued_does_not_fail_the_next_upload() {
+        let (state, root) = stop_state("late-cancel");
+        state.ensure_worker();
+        state.pipeline.cancel();
+        let job = queued("uploaded after the cancel");
+        let id = job.id.clone();
+        assert!(state.pipeline.submit(job));
+        let record = wait_terminal(&state, &id).await;
+        assert_eq!(record.status, DocStatus::Processed, "{record:?}");
+        assert!(!state.pipeline_snapshot().cancellation_requested);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_job_that_cannot_run_fails_and_frees_the_pipeline() {
+        let (state, root) = stop_state("no-llm");
+        let name = "demo";
+        let track = state.pipeline.track_id();
+        enqueue(
+            &state,
+            name,
+            track,
+            vec![PendingDocument {
+                input: DocumentInput::Text("Нет клиента языковой модели.".into()),
+                source: "llm.txt".into(),
+                metadata: DocumentMeta::default(),
+                options: IndexOptions::default(),
+            }],
+            true,
+        )
+        .await
+        .ok()
+        .expect("queued");
+        let id = DocumentInput::Text("Нет клиента языковой модели.".into()).id();
+        let record = wait_terminal(&state, &id).await;
+        assert_eq!(record.status, DocStatus::Failed);
+        assert!(record
+            .error_msg
+            .as_deref()
+            .unwrap()
+            .contains("LLM is not configured"));
+        for _ in 0..200 {
+            if !state.pipeline_snapshot().busy {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!state.pipeline_snapshot().busy, "busy must not stay set");
+        let _ = std::fs::remove_dir_all(&root);
+    }
     #[tokio::test]
     async fn queued_documents_fail_when_the_server_stops() {
         let (state, root) = stop_state("stop");

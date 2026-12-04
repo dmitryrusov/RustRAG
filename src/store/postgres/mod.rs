@@ -79,6 +79,8 @@ pub(super) struct Metadata {
     pub(super) vector_collection: Option<String>,
     pub(super) graph_store: Option<String>,
     pub(super) graph_workspace: Option<String>,
+    /// Time of the last `save`; it changes whenever another process writes.
+    pub(super) stamp: String,
     /// Counters written by `save`; `None` for a workspace saved before they
     /// existed, which falls back to opening the records.
     pub(super) info: Option<WorkspaceInfo>,
@@ -530,6 +532,26 @@ impl Workspace {
             ))
         })?;
         Ok(meta.info)
+    }
+
+    /// Time of the last save of a PostgreSQL workspace, read from metadata.
+    ///
+    /// It differs after every save by any process, so a server that caches the
+    /// records compares it to learn that they changed.
+    ///
+    /// # Errors
+    ///
+    /// Invalid name or URL, connection failures, and an unknown workspace.
+    pub fn postgres_stamp(url: &str, name: &str) -> Result<String> {
+        crate::store::registry::validate_name(name)?;
+        let store = PgStore::connect(url, name)?;
+        let meta = store.metadata()?.ok_or_else(|| {
+            Error::Message(format!(
+                "workspace {name} not found in {}",
+                store.location()
+            ))
+        })?;
+        Ok(meta.stamp)
     }
 
     /// Copy every record from another workspace into this one.

@@ -7,14 +7,16 @@
 //! Without the epoch a reader could load the old transaction, finish after the
 //! invalidation and leave a stale view behind.
 //!
-//! The cache is in-process: a write from another process is not observed, just
-//! like the cached writable workspace. `serve` assumes a single writer.
+//! A write by another process (`rustrag-reindex` next to a query server) is not
+//! seen by these invalidations. [`Freshness`] covers it: the server compares the
+//! workspace's save stamp from time to time and drops every cache when it moved.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio::sync::{OnceCell, OwnedRwLockReadGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -310,6 +312,100 @@ impl SnapshotCache {
     }
 }
 
+/// How long a workspace's save stamp is trusted before it is read again.
+pub(crate) const FRESHNESS_TTL: Duration = Duration::from_secs(2);
+
+/// The save stamp of each workspace as last read, and when.
+///
+/// A stamp changes whenever any process saves the workspace. Reading it is a
+/// small file or row read, so it is polled at most once per `ttl` and workspace.
+pub(crate) struct Freshness {
+    ttl: Duration,
+    seen: Mutex<HashMap<String, Seen>>,
+}
+
+struct Seen {
+    read_at: Instant,
+    stamp: Option<String>,
+}
+
+impl Freshness {
+    pub(crate) fn new(ttl: Duration) -> Self {
+        Self {
+            ttl,
+            seen: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// True when the stamp of `name` should be read now.
+    ///
+    /// The caller that gets `true` owns the read: the next `ttl` is reserved at
+    /// once, so concurrent requests do not all read it.
+    pub(crate) fn due(&self, name: &str) -> bool {
+        let mut seen = self.lock();
+        let now = Instant::now();
+        match seen.get_mut(name) {
+            Some(entry) if now.duration_since(entry.read_at) < self.ttl => false,
+            Some(entry) => {
+                entry.read_at = now;
+                true
+            }
+            None => {
+                seen.insert(
+                    name.to_string(),
+                    Seen {
+                        read_at: now,
+                        stamp: None,
+                    },
+                );
+                true
+            }
+        }
+    }
+
+    /// Record a stamp; `true` when it replaces a different one.
+    ///
+    /// The first stamp seen after [`Freshness::forget`] is a baseline, not a
+    /// change.
+    pub(crate) fn record(&self, name: &str, stamp: String) -> bool {
+        let mut seen = self.lock();
+        let entry = seen.entry(name.to_string()).or_insert(Seen {
+            read_at: Instant::now(),
+            stamp: None,
+        });
+        entry
+            .stamp
+            .replace(stamp.clone())
+            .is_some_and(|old| old != stamp)
+    }
+
+    /// Make the next stamp read of `name` a baseline, not a change.
+    ///
+    /// Called after this process saved the workspace: its own save moves the
+    /// stamp and is not news. The baseline is read when the interval ends, not
+    /// at once, so a save does not make the next request wait for a read.
+    pub(crate) fn forget(&self, name: &str) {
+        self.lock().insert(
+            name.to_string(),
+            Seen {
+                read_at: Instant::now(),
+                stamp: None,
+            },
+        );
+    }
+
+    /// Stop tracking `name` (it failed to read, or is gone).
+    pub(crate) fn drop_entry(&self, name: &str) {
+        self.lock().remove(name);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Seen>> {
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// A writable workspace handle that drops cached views after every write.
 ///
 /// The invalidation lives in the guard's `Drop`, not in the handler: a save can
@@ -320,6 +416,7 @@ pub(crate) struct WorkspaceHandle {
     visible: Arc<VisibleCache>,
     ann_visible: Arc<AnnCache>,
     snapshots: Arc<SnapshotCache>,
+    freshness: Arc<Freshness>,
 }
 
 /// Approximate views; `None` is the view of every edition.
@@ -332,6 +429,7 @@ impl WorkspaceHandle {
         visible: Arc<VisibleCache>,
         ann_visible: Arc<AnnCache>,
         snapshots: Arc<SnapshotCache>,
+        freshness: Arc<Freshness>,
     ) -> Self {
         Self {
             name,
@@ -339,6 +437,7 @@ impl WorkspaceHandle {
             visible,
             ann_visible,
             snapshots,
+            freshness,
         }
     }
 
@@ -359,6 +458,7 @@ impl WorkspaceHandle {
             visible: &self.visible,
             ann_visible: &self.ann_visible,
             snapshots: &self.snapshots,
+            freshness: &self.freshness,
         }
     }
 
@@ -380,6 +480,7 @@ pub(crate) struct WorkspaceWriteGuard<'a> {
     visible: &'a VisibleCache,
     ann_visible: &'a AnnCache,
     snapshots: &'a SnapshotCache,
+    freshness: &'a Freshness,
 }
 
 impl Deref for WorkspaceWriteGuard<'_> {
@@ -401,6 +502,7 @@ impl Drop for WorkspaceWriteGuard<'_> {
         self.visible.invalidate(self.name);
         self.ann_visible.invalidate(self.name);
         self.snapshots.invalidate(self.name);
+        self.freshness.forget(self.name);
     }
 }
 
@@ -530,6 +632,7 @@ mod tests {
             cache.clone(),
             ann.clone(),
             snapshots.clone(),
+            Arc::new(Freshness::new(FRESHNESS_TTL)),
         );
         let probe = WorkspaceRegistry::new(&root)
             .unwrap()

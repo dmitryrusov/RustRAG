@@ -100,6 +100,14 @@ impl WorkspaceRegistry {
         self.ann
     }
 
+    /// True when workspaces open without their vectors and cannot be saved.
+    ///
+    /// `--vector-ann` only defers the vector transfer when a vector store is
+    /// configured; without one the workspaces open normally.
+    pub fn query_only(&self) -> bool {
+        self.ann.is_some() && self.vectors.is_some()
+    }
+
     /// Keep the graph in Neo4j for every workspace of this registry.
     #[must_use]
     pub fn with_graph(mut self, config: GraphStoreConfig) -> Self {
@@ -349,6 +357,22 @@ impl WorkspaceRegistry {
             return Ok(info);
         }
         Ok(Workspace::open_with_stores(path, self.stores())?.info())
+    }
+
+    /// A value that changes whenever any process saves the workspace.
+    ///
+    /// A file workspace reads `meta.json`; a PostgreSQL workspace reads the time
+    /// of the last save. Nothing else is read, so a server that caches records
+    /// can poll it.
+    ///
+    /// # Errors
+    ///
+    /// Invalid name, missing workspace, I/O or database failures.
+    pub fn stamp(&self, name: &str) -> Result<String> {
+        if let Some(url) = &self.store_url {
+            return Workspace::postgres_stamp(url, name);
+        }
+        Workspace::file_stamp(self.path(name)?)
     }
 
     /// Counts for every workspace.

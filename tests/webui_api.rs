@@ -1727,6 +1727,89 @@ async fn webui_reprocesses_a_failed_docx() {
 }
 
 #[tokio::test]
+async fn webui_reprocess_reads_only_files_of_the_input_directory() {
+    let (app, root) = app("reprocess-scope");
+    let outside = temp_root("reprocess-outside");
+    fs::write(outside.join("secret.txt"), "Секретное содержимое сервера.").unwrap();
+    fs::write(
+        root.join("users.json"),
+        r#"{"admin":"Секретное хранилище"}"#,
+    )
+    .unwrap();
+    fs::write(root.join("demo").join("notes.txt"), "Секретные заметки.").unwrap();
+    fs::create_dir_all(root.join(".hidden")).unwrap();
+    fs::write(
+        root.join(".hidden").join("x.txt"),
+        "Секретный скрытый файл.",
+    )
+    .unwrap();
+    fs::write(root.join("good.txt"), "Обычный файл входного каталога.").unwrap();
+    let escape = format!(
+        "../{}/secret.txt",
+        outside.file_name().unwrap().to_string_lossy()
+    );
+    let sources = [
+        outside.join("secret.txt").to_string_lossy().into_owned(),
+        escape,
+        "users.json".to_string(),
+        "demo/notes.txt".to_string(),
+        ".hidden/x.txt".to_string(),
+        "good.txt".to_string(),
+    ];
+    {
+        let mut workspace = WorkspaceRegistry::new(&root).unwrap().open("demo").unwrap();
+        for (index, source) in sources.iter().enumerate() {
+            workspace.upsert_doc_status(DocStatusRecord {
+                id: format!("doc-{index}"),
+                track_id: "track-old".into(),
+                status: DocStatus::Failed,
+                file_path: source.clone(),
+                ..DocStatusRecord::default()
+            });
+        }
+        workspace.persist_statuses().unwrap();
+    }
+
+    let (status, retry) = json_call(&app, "POST", "/documents/reprocess_failed", None).await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
+    assert!(
+        retry["message"].as_str().unwrap().contains("skipped 5"),
+        "{retry}"
+    );
+    let track_id = retry["track_id"].as_str().unwrap().to_string();
+    assert!(!track_id.is_empty(), "{retry}");
+    let finished = wait_track(&app, &track_id).await;
+    assert_eq!(finished["documents"].as_array().unwrap().len(), 1);
+    assert_eq!(finished["documents"][0]["status"], "processed");
+    let workspace = WorkspaceRegistry::new(&root).unwrap().open("demo").unwrap();
+    assert!(workspace
+        .chunks()
+        .iter()
+        .any(|chunk| chunk.content.contains("Обычный файл")));
+    assert!(workspace
+        .chunks()
+        .iter()
+        .all(|chunk| !chunk.content.contains("Секретн")));
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&outside);
+}
+
+#[tokio::test]
+async fn webui_scan_skips_the_server_files() {
+    let (app, root) = app("scan-server-files");
+    fs::write(root.join("users.json"), r#"{"admin":"хэш пароля"}"#).unwrap();
+    fs::write(root.join("settings.json"), r#"{"query":"настройки"}"#).unwrap();
+    fs::write(root.join("note.txt"), "Обычная заметка входного каталога.").unwrap();
+    let (status, scan) = json_call(&app, "POST", "/documents/scan", None).await;
+    assert_eq!(status, StatusCode::OK, "{scan}");
+    let finished = wait_track(&app, scan["track_id"].as_str().unwrap()).await;
+    let documents = finished["documents"].as_array().unwrap();
+    assert_eq!(documents.len(), 1, "{finished}");
+    assert_eq!(documents[0]["file_path"], "note.txt");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn webui_parses_pdf_through_a_sidecar() {
     let (base_url, server) = spawn_parser().await;
     let root = temp_root("pdf");

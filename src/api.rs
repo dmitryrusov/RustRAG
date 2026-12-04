@@ -47,11 +47,12 @@ mod cache;
 mod compat;
 mod error;
 mod jobs;
+mod readonly;
 mod settings;
 mod users;
 mod webui;
 
-use cache::{AnnCache, SnapshotCache, VisibleCache, WorkspaceHandle};
+use cache::{AnnCache, Freshness, SnapshotCache, VisibleCache, WorkspaceHandle, FRESHNESS_TTL};
 pub(crate) use error::ApiError;
 pub(crate) use jobs::PipelineSnapshot;
 
@@ -97,6 +98,8 @@ pub struct AppState {
     pub(crate) ann_visible: Arc<AnnCache>,
     /// Retrieval snapshots reused across queries on one date.
     pub(crate) snapshots: Arc<SnapshotCache>,
+    /// Save stamps of the workspaces, to notice a write by another process.
+    pub(crate) freshness: Arc<Freshness>,
     /// Server settings edited from the admin page.
     pub(crate) settings: settings::SharedSettings,
     /// Users for the admin page.
@@ -165,6 +168,7 @@ impl AppState {
             visible: Arc::new(VisibleCache::new()),
             ann_visible: Arc::new(AnnCache::new()),
             snapshots: Arc::new(SnapshotCache::new()),
+            freshness: Arc::new(Freshness::new(FRESHNESS_TTL)),
             settings: Arc::new(std::sync::RwLock::new(settings::SettingsStore::load(
                 std::path::PathBuf::from("settings.json"),
             ))),
@@ -267,6 +271,16 @@ impl AppState {
         self
     }
 
+    /// How often a workspace is checked for a save by another process.
+    ///
+    /// The server caches records and views; a `rustrag-reindex` that saves the
+    /// same workspace is noticed on the first request after this interval and
+    /// every cache of the workspace is dropped. The default is two seconds.
+    pub fn with_cache_ttl(mut self, ttl: std::time::Duration) -> Self {
+        self.freshness = Arc::new(Freshness::new(ttl));
+        self
+    }
+
     /// Enable the second provider extraction pass.
     pub fn with_gleaning(mut self, gleaning: bool) -> Self {
         self.gleaning = gleaning;
@@ -285,8 +299,46 @@ impl AppState {
         self
     }
 
+    /// Drop every cache of `name` if another process saved it since the last look.
+    ///
+    /// The stamp is read at most once per interval (see
+    /// [`AppState::with_cache_ttl`]). A failed read keeps the caches.
+    async fn refresh(&self, name: &str) {
+        if !self.freshness.due(name) {
+            return;
+        }
+        // A file workspace's stamp is a few bytes of `meta.json`: read it
+        // inline, so a request does not yield to the blocking pool for it.
+        let stamp = if self.registry.is_postgres() {
+            let registry = self.registry.clone();
+            let owned = name.to_string();
+            tokio::task::spawn_blocking(move || registry.stamp(&owned))
+                .await
+                .unwrap_or_else(|error| Err(Error::Message(error.to_string())))
+        } else {
+            self.registry.stamp(name)
+        };
+        match stamp {
+            Ok(stamp) => {
+                if self.freshness.record(name, stamp) {
+                    self.drop_caches(name).await;
+                }
+            }
+            Err(_) => self.freshness.drop_entry(name),
+        }
+    }
+
+    /// Forget the open handle and every cached view of `name`.
+    async fn drop_caches(&self, name: &str) {
+        self.handles.write().await.remove(name);
+        self.visible.invalidate(name);
+        self.ann_visible.invalidate(name);
+        self.snapshots.invalidate(name);
+    }
+
     async fn handle(&self, name: &str) -> Result<Arc<WorkspaceHandle>, ApiError> {
         validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
+        self.refresh(name).await;
         if let Some(handle) = self.handles.read().await.get(name).cloned() {
             return Ok(handle);
         }
@@ -317,6 +369,7 @@ impl AppState {
                     self.visible.clone(),
                     self.ann_visible.clone(),
                     self.snapshots.clone(),
+                    self.freshness.clone(),
                 ));
                 // `create_workspace` may have installed a handle meanwhile; keep it.
                 Ok(self
@@ -355,6 +408,7 @@ impl AppState {
         as_of: Date,
     ) -> Result<Arc<Workspace>, ApiError> {
         validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
+        self.refresh(name).await;
         let registry = self.registry.clone();
         let owned = name.to_string();
         self.visible
@@ -379,6 +433,7 @@ impl AppState {
             return Ok(AnnWorkspace::Handle(self.handle(name).await?));
         }
         validate_name(name).map_err(|error| ApiError::bad_request(error.to_string()))?;
+        self.refresh(name).await;
         let registry = self.registry.clone();
         let owned = name.to_string();
         let view = self
@@ -530,6 +585,10 @@ pub fn router(state: AppState) -> Router {
         .layer(DefaultBodyLimit::max(body_limit_mb * 1024 * 1024))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
+            readonly::refuse_writes,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
             auth::require_token,
         ))
         .layer(CorsLayer::permissive())
@@ -663,12 +722,15 @@ async fn create_workspace(
     let info = workspace.info();
     state.visible.invalidate(&name);
     state.ann_visible.invalidate(&name);
+    state.snapshots.invalidate(&name);
+    state.freshness.forget(&name);
     let handle = Arc::new(WorkspaceHandle::new(
         name.clone(),
         workspace,
         state.visible.clone(),
         state.ann_visible.clone(),
         state.snapshots.clone(),
+        state.freshness.clone(),
     ));
     state.handles.write().await.insert(name, handle);
     Ok(Json(info))
@@ -1186,9 +1248,7 @@ async fn close_workspace(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    state.handles.write().await.remove(&name);
-    state.visible.invalidate(&name);
-    state.ann_visible.invalidate(&name);
+    state.drop_caches(&name).await;
     Ok(Json(serde_json::json!({ "closed": name })))
 }
 

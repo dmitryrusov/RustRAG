@@ -6,7 +6,7 @@
 //! queued or failed document is visible before it has chunks.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use axum::body::Bytes;
 use axum::extract::{Path as UrlPath, Query, State};
@@ -33,6 +33,8 @@ const SCAN_SKIP_DIRS: &[&str] = &[
     ".git",
     ".pydeps",
 ];
+/// Files of the server itself that may sit in the input directory.
+const SERVER_FILES: &[&str] = &["settings.json", "users.json"];
 const MAX_SCAN_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default, Deserialize)]
@@ -807,6 +809,9 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, config: &pars
             collect_files(&path, out, depth + 1, config);
             continue;
         }
+        if depth == 0 && SERVER_FILES.contains(&name.as_ref()) {
+            continue;
+        }
         let extension = path
             .extension()
             .and_then(|extension| extension.to_str())
@@ -816,6 +821,46 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>, depth: usize, config: &pars
             out.push(path);
         }
     }
+}
+
+/// The file a failed document is retried from.
+///
+/// `file_path` is whatever the client sent as `file_source` or an upload name,
+/// so it names a file only when it is a relative path of plain components to a
+/// file a scan of the input directory would index too: not inside a hidden,
+/// skipped or workspace directory, and not one of the server's own files. The
+/// canonical path must stay under the root, which rules out symlinks that leave
+/// it.
+fn retry_path(root: &Path, file_path: &str) -> Option<PathBuf> {
+    let relative = Path::new(file_path);
+    let mut names = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        let name = name.to_str()?;
+        if name.starts_with('.') {
+            return None;
+        }
+        names.push(name);
+    }
+    let (file, directories) = names.split_last()?;
+    if directories.is_empty() && SERVER_FILES.contains(file) {
+        return None;
+    }
+    let mut directory = root.to_path_buf();
+    for name in directories {
+        if SCAN_SKIP_DIRS.contains(name) {
+            return None;
+        }
+        directory.push(name);
+        if directory.join("meta.json").exists() {
+            return None;
+        }
+    }
+    let canonical = std::fs::canonicalize(directory.join(file)).ok()?;
+    let inside = canonical.starts_with(std::fs::canonicalize(root).ok()?);
+    (inside && canonical.is_file()).then_some(canonical)
 }
 
 /// Retry failed documents whose source file is still readable.
@@ -845,16 +890,9 @@ pub(super) async fn reprocess_failed(
     let mut retried = Vec::new();
     let mut missing = 0;
     for (id, file_path) in failed {
-        let path = Path::new(&file_path);
-        let candidate = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            root.join(path)
-        };
-        let candidate = if candidate.is_file() {
-            candidate
-        } else {
-            root.join(path.file_name().unwrap_or_default())
+        let Some(candidate) = retry_path(&root, &file_path) else {
+            missing += 1;
+            continue;
         };
         let extension = candidate
             .extension()

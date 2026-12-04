@@ -157,6 +157,48 @@ All notable changes to RustRAG are documented here.
   round trips and no longer occupy an async worker.
 - `POST /workspaces/{name}/close` also drops the cached ANN views.
 - `WorkspaceRegistry::opened` counts workspace opens.
+- A save by another process is noticed. The cached workspace handle, views and
+  snapshots lived until the restart, so after `rustrag-reindex` added a document
+  the query server found its entities but not its chunks. The server compares a
+  save stamp (`generation` in `meta.json`; for PostgreSQL the time of the last
+  save) at most every two seconds per workspace (`AppState::with_cache_ttl`) and
+  drops every cache of the workspace when it moved. `POST .../close` now drops
+  the retrieval snapshots too. A save by the server itself is not a change.
+- A query-only server (`--vector-ann` with a vector store) refuses every route
+  that changes documents, records or the graph with 409 before the handler
+  runs. They used to change the in-memory state and fail on `save` with 500, so
+  the server reported state that was not on disk and left `pending` rows behind.
+  `WorkspaceRegistry::query_only` tells the two cases apart.
+
+### Security
+
+- `POST /documents/reprocess_failed` read any file the server could open: the
+  path came from the `file_source` of a text request or an upload name, so
+  `{"file_source": "/data/workspaces/users.json"}` followed by a retry put the
+  file's first characters into the document list. A failed document is retried
+  only from a relative path under the input directory that a scan would index
+  too (no hidden, skipped or workspace directory), and a path that leaves the
+  directory after symlinks are resolved is refused.
+- A scan of the input directory skips the server's own `users.json` and
+  `settings.json`.
+
+### Pipeline
+
+- A cancel affects only the documents queued before it. It used to set a flag
+  that stayed set when nothing was left to cancel and failed the next upload
+  with "cancelled by user".
+- Every job ends through one path that fails it on any error and counts it, so a
+  failed stage (a status that cannot be saved, `use_llm` without a configured
+  model) no longer leaves the row in `processing` or `pending` and the pipeline
+  busy for good. A panic in a stage fails the document instead of stopping the
+  worker.
+
+### Streaming
+
+- A streamed answer keeps a character that is split between two network chunks.
+  The body was decoded chunk by chunk, so the Cyrillic letter cut in two
+  turned into two replacement characters. Lines are cut on bytes and decoded whole, for the
+  OpenAI-style SSE streams and the Ollama one.
 
 ## 0.65.0
 
