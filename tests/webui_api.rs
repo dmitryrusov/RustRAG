@@ -2568,3 +2568,67 @@ async fn webui_query_data_bypass_without_keywords_keeps_empty_arrays() {
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn admin_settings_are_the_defaults_of_the_compat_query() {
+    let root = temp_root("settings_defaults");
+    fs::create_dir_all(root.join(".rustrag")).unwrap();
+    fs::write(
+        root.join(".rustrag").join("settings.json"),
+        json!({"query": {"mode": "naive", "top_k": 5, "chunk_top_k": 1, "threshold": 0.0}})
+            .to_string(),
+    )
+    .unwrap();
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let app = router(
+        AppState::new(registry, Analyzer::new(Lemmatizer::new(None)))
+            .with_default_workspace("demo")
+            .with_admin(&root),
+    );
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/documents/texts",
+        Some(json!({"texts": [
+            "Должник не исполнил обязательство по договору.",
+            "Должник обязан вернуть долг кредитору по договору.",
+            "Договор подписан обеими сторонами."
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_track(&app, body["track_id"].as_str().unwrap()).await;
+
+    let question = "должник договор";
+    let (status, data) = json_call(
+        &app,
+        "POST",
+        "/query/data",
+        Some(json!({"query": question})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["metadata"]["query_mode"], "naive", "{data}");
+    assert_eq!(
+        data["data"]["chunks"].as_array().unwrap().len(),
+        1,
+        "{data}"
+    );
+
+    let (_, data) = json_call(
+        &app,
+        "POST",
+        "/query/data",
+        Some(json!({"query": question, "mode": "local", "chunk_top_k": 3})),
+    )
+    .await;
+    assert_eq!(data["metadata"]["query_mode"], "local", "{data}");
+    // The request's own chunk_top_k wins over the setting of 1.
+    assert!(
+        data["data"]["chunks"].as_array().unwrap().len() > 1,
+        "{data}"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}

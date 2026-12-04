@@ -23,9 +23,9 @@ Configuration (environment):
     RUSTRAG_API_TOKEN            token of a RustRAG server with authentication (sent as X-API-Key)
     RUSTRAG_API_TOKEN_FILE       file whose first non-empty line is that token
     MAX_BODY_BYTES               request body limit (1 MiB)
-    DEFAULT_MODE                 retrieval mode (mix)
-    DEFAULT_TOP_K                8
-    DEFAULT_CHUNK_TOP_K          8
+    DEFAULT_MODE                 retrieval mode (unset: the /admin default of RustRAG)
+    DEFAULT_TOP_K                candidates (unset: the /admin default of RustRAG)
+    DEFAULT_CHUNK_TOP_K          chunk candidates (unset: the /admin default of RustRAG)
     DEFAULT_MAX_TOTAL_TOKENS     6000
     DEFAULT_MAX_ENTITY_TOKENS    1500
     DEFAULT_MAX_RELATION_TOKENS  2500
@@ -79,13 +79,20 @@ def upstream_headers(headers: dict) -> dict:
 MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES", str(1024 * 1024)))
 
 DEFAULT_QUERY = {
-    "mode": os.environ.get("DEFAULT_MODE", "mix"),
-    "top_k": int(os.environ.get("DEFAULT_TOP_K", "8")),
-    "chunk_top_k": int(os.environ.get("DEFAULT_CHUNK_TOP_K", "8")),
     "max_total_tokens": int(os.environ.get("DEFAULT_MAX_TOTAL_TOKENS", "6000")),
     "max_entity_tokens": int(os.environ.get("DEFAULT_MAX_ENTITY_TOKENS", "1500")),
     "max_relation_tokens": int(os.environ.get("DEFAULT_MAX_RELATION_TOKENS", "2500")),
 }
+# Mode and candidate counts are sent only when set, otherwise RustRAG applies the
+# defaults of its /admin page.
+for _key, _name, _cast in (
+    ("mode", "DEFAULT_MODE", str),
+    ("top_k", "DEFAULT_TOP_K", int),
+    ("chunk_top_k", "DEFAULT_CHUNK_TOP_K", int),
+):
+    _value = os.environ.get(_name, "").strip()
+    if _value:
+        DEFAULT_QUERY[_key] = _cast(_value)
 
 ALLOWED_OVERRIDES = {
     "mode",

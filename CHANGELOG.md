@@ -244,6 +244,18 @@ All notable changes to RustRAG are documented here.
   deleted. The old statement checked every name and, on a freshly written
   graph without statistics, ran as a nested loop over all edges.
 
+### Query defaults
+
+- The mode, `top_k`, `chunk_top_k` and the threshold set on the `/admin` page are
+  the defaults of `/query`, `/query/stream`, `/query/data` and the Ollama
+  endpoints too, not only of `/workspaces/{name}/query`. A request that names a
+  value keeps it. The Ollama endpoints no longer send `mix` when the prompt has
+  no mode prefix.
+- The OpenAI bridge sends `mode`, `top_k` and `chunk_top_k` only when
+  `DEFAULT_MODE`, `DEFAULT_TOP_K` and `DEFAULT_CHUNK_TOP_K` are set (they were
+  `mix`, 8 and 8 when unset); otherwise the server's defaults apply. The compose
+  file still sets all three.
+
 ### LLM
 
 - A streamed answer is no longer cut at `LLM_TIMEOUT_SECS` (120 s) in total: a

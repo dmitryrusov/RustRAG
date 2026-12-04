@@ -250,6 +250,14 @@ impl AppState {
         self
     }
 
+    /// Query defaults from the admin page (the built-in ones when the lock is poisoned).
+    pub(crate) fn query_defaults(&self) -> settings::QueryDefaults {
+        self.settings
+            .read()
+            .map(|store| store.get().query.clone())
+            .unwrap_or_default()
+    }
+
     /// Load the admin-page settings and users from `data_dir`.
     ///
     /// Both files are optional: a server that never opened the admin page keeps
@@ -1603,11 +1611,7 @@ fn query_view(
         });
     }
 
-    let defaults = state
-        .settings
-        .read()
-        .map(|store| store.get().query.clone())
-        .unwrap_or_default();
+    let defaults = state.query_defaults();
     let mode = match request.mode.as_deref() {
         Some(value) => RetrievalMode::parse(value)
             .ok_or_else(|| ApiError::bad_request(format!("unknown mode: {value}")))?,

@@ -375,7 +375,7 @@ pub(super) async fn query_data(
         .mode
         .as_deref()
         .map(str::to_ascii_lowercase)
-        .unwrap_or_else(|| "mix".to_string());
+        .unwrap_or_else(|| state.query_defaults().mode);
     if mode_name == "bypass" {
         return Ok(Json(json!({
             "status": "success",
@@ -607,11 +607,10 @@ pub(super) async fn prepare(
     request: &QueryRequest,
     text: &str,
 ) -> Result<AnswerPlan, ApiError> {
-    let mode = request
-        .mode
-        .as_deref()
-        .and_then(RetrievalMode::parse)
-        .unwrap_or(RetrievalMode::Mix);
+    let mode = match request.mode.as_deref() {
+        Some(value) => RetrievalMode::parse(value).unwrap_or(RetrievalMode::Mix),
+        None => RetrievalMode::parse(&state.query_defaults().mode).unwrap_or(RetrievalMode::Mix),
+    };
     let as_of = today();
     let name = super::default_name(state)?;
     // Provider embeddings are a network call, so they run before the workspace
@@ -714,10 +713,11 @@ fn prepare_retrieval(
     provider_binding: Option<&str>,
 ) -> Result<RetrievalPlan, ApiError> {
     let analysis: Analysis = state.analyzer.analyze(text, None);
+    let defaults = state.query_defaults();
     let chunk_top_k = request
         .chunk_top_k
         .or(request.top_k)
-        .unwrap_or(20)
+        .unwrap_or(defaults.chunk_top_k)
         .clamp(1, 200);
     let hits = workspace.search_bm25(&analysis, chunk_top_k, as_of);
     let fallback_chunks: Vec<RetrievedChunk> = hits
@@ -754,7 +754,7 @@ fn prepare_retrieval(
     if let Some(vector) = vector {
         let options = RetrievalOptions {
             mode,
-            top_k: request.top_k.unwrap_or(40).clamp(1, 200),
+            top_k: request.top_k.unwrap_or(defaults.top_k).clamp(1, 200),
             chunk_top_k,
             ..RetrievalOptions::default()
         };
@@ -768,10 +768,10 @@ fn prepare_retrieval(
         let snapshot = match workspace.ann_limit() {
             Some(limit) => Arc::new(
                 workspace
-                    .ann_snapshot(as_of, 0.0, &options, &retrieval_query, limit)
+                    .ann_snapshot(as_of, defaults.threshold, &options, &retrieval_query, limit)
                     .map_err(ApiError::from)?,
             ),
-            None => state.snapshot(name, as_of, 0.0, workspace),
+            None => state.snapshot(name, as_of, defaults.threshold, workspace),
         };
         let retrieved = workspace.retrieve_snapshot(&snapshot, &options, &retrieval_query);
         if !retrieved.is_empty() {

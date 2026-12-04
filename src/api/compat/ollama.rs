@@ -291,7 +291,7 @@ fn query_request(
     _stream: bool,
 ) -> QueryRequest {
     serde_json::from_value(json!({
-        "mode": mode.map(RetrievalMode::as_str).unwrap_or("mix"),
+        "mode": mode.map(RetrievalMode::as_str),
         "only_need_context": only_need_context
     }))
     .unwrap_or_default()
