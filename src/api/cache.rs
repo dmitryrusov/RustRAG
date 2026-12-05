@@ -491,6 +491,16 @@ impl Deref for WorkspaceWriteGuard<'_> {
     }
 }
 
+impl WorkspaceWriteGuard<'_> {
+    /// Write the workspace without stopping the async worker.
+    ///
+    /// Shadows [`Workspace::save`]: a generation write or a database commit
+    /// takes long enough that every other task on this worker would wait.
+    pub(crate) fn save(&mut self) -> crate::Result<()> {
+        crate::blocking::off_worker(|| self.inner.save())
+    }
+}
+
 impl DerefMut for WorkspaceWriteGuard<'_> {
     fn deref_mut(&mut self) -> &mut Workspace {
         &mut self.inner

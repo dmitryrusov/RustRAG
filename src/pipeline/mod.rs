@@ -143,6 +143,19 @@ pub fn index_document(
     options: &IndexOptions,
     config: PipelineConfig,
 ) -> Result<PipelineReport> {
+    ensure_local_vectors(workspace)?;
+    let prepared = prepare_rules(text, source, meta, analyzer, options, config.clone())?;
+    Ok(llm::commit(workspace, prepared, analyzer, config)?.pipeline)
+}
+
+/// Refuse a workspace whose vectors come from an embedding provider.
+///
+/// The local pipeline would write vectors of another space next to them.
+///
+/// # Errors
+///
+/// The workspace has a provider embedding binding.
+pub fn ensure_local_vectors(workspace: &Workspace) -> Result<()> {
     if workspace
         .pipeline_config()
         .and_then(|config| config.embedding_binding)
@@ -154,35 +167,7 @@ pub fn index_document(
                 .into(),
         ));
     }
-    let (document, chunks) = chunk_document(text, source, meta, analyzer, options)?;
-    let extractions = if config.extract {
-        chunks
-            .iter()
-            .map(|chunk| extract_chunk(&chunk.content, document.code.as_deref()))
-            .collect()
-    } else {
-        vec![ChunkExtraction::default(); chunks.len()]
-    };
-    let (entities, relations, vectors) = assemble(
-        workspace,
-        &document,
-        &chunks,
-        extractions,
-        analyzer,
-        config.clone(),
-        None,
-    );
-    let report = PipelineReport {
-        chunks: chunks.len(),
-        entities: entities.len(),
-        relations: relations.len(),
-        vectors: vectors.len(),
-    };
-    workspace.add_document(document, chunks, entities, relations, vectors)?;
-    if config.extract || config.embed_dimensions > 0 {
-        workspace.set_pipeline_config(config);
-    }
-    Ok(report)
+    Ok(())
 }
 
 /// Chunk and rule-extract a document without writing or embedding it.

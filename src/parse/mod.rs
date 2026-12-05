@@ -190,7 +190,7 @@ pub async fn parse_upload(
                 skipped,
             })
         }
-        "docx" => match docx::parse_docx(bytes) {
+        "docx" => match crate::blocking::off_worker(|| docx::parse_docx(bytes)) {
             Ok(parsed) => {
                 let docx::DocxText {
                     text: body,

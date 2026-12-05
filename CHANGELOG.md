@@ -273,6 +273,18 @@ All notable changes to RustRAG are documented here.
   updates entities and relations in one pass instead of one pass per closed
   document.
 
+### Responsiveness
+
+- A long synchronous step no longer stops the async worker that runs it
+  (`/health` and the other requests queued on it waited): the generation or
+  database write of a save, DOCX unpacking, the exact (non-ANN) retrieval, and
+  deleting or clearing documents run through `block_in_place` on the
+  multi-thread runtime. Dropping a store no longer joins its thread on a worker
+  either.
+- Chunking and rule extraction of a document run before the workspace write
+  lock (the background worker and `POST /workspaces/{name}/documents`); the
+  lock covers only the insert and the save.
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the

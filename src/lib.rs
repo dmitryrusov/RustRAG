@@ -118,6 +118,7 @@
 pub mod api;
 mod aws_sigv4;
 pub mod bench;
+mod blocking;
 pub mod bm25;
 pub mod chunk;
 pub mod citations;

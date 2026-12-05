@@ -35,8 +35,8 @@ use crate::store::records::{
     DocumentRecord, StoredChunk, StoredEntity, StoredRelation, VectorKind, VectorRecord, Window,
 };
 use crate::store::{
-    index_document, validate_name, IndexOptions, Snapshot, Workspace, WorkspaceInfo,
-    WorkspaceRegistry, WorkspaceSummary,
+    validate_name, IndexOptions, Snapshot, Workspace, WorkspaceInfo, WorkspaceRegistry,
+    WorkspaceSummary,
 };
 
 const UI: &str = include_str!("api/ui.html");
@@ -1039,32 +1039,53 @@ async fn index(
         }
         report.pipeline.chunks
     } else {
-        let mut workspace = handle.write().await;
-        ensure_local_workspace(&workspace)?;
-        let chunks = if request.pipeline.unwrap_or(false) {
-            crate::pipeline::index_document(
-                &mut workspace,
-                &request.text,
-                &request.source,
-                request.metadata,
-                &state.analyzer,
-                &options,
-                base_config,
-            )?
-            .chunks
-        } else {
-            index_document(
-                &mut workspace,
-                &request.text,
-                &request.source,
-                request.metadata,
-                &state.analyzer,
-                &options,
-            )?
-        };
-        if save {
-            workspace.save()?;
+        {
+            let workspace = handle.read().await;
+            ensure_local_workspace(&workspace)?;
         }
+        // Chunking and rule extraction run before the write lock.
+        let chunks = if request.pipeline.unwrap_or(false) {
+            let prepared = crate::blocking::off_worker(|| {
+                crate::pipeline::prepare_rules(
+                    &request.text,
+                    &request.source,
+                    request.metadata,
+                    &state.analyzer,
+                    &options,
+                    base_config.clone(),
+                )
+            })?;
+            let mut workspace = handle.write().await;
+            ensure_local_workspace(&workspace)?;
+            let report = crate::pipeline::llm::commit(
+                &mut workspace,
+                prepared,
+                &state.analyzer,
+                base_config,
+            )?;
+            if save {
+                workspace.save()?;
+            }
+            report.pipeline.chunks
+        } else {
+            let (document, stored) = crate::blocking::off_worker(|| {
+                crate::store::chunk_document(
+                    &request.text,
+                    &request.source,
+                    request.metadata,
+                    &state.analyzer,
+                    &options,
+                )
+            })?;
+            let added = stored.len();
+            let mut workspace = handle.write().await;
+            ensure_local_workspace(&workspace)?;
+            workspace.add_document(document, stored, Vec::new(), Vec::new(), Vec::new())?;
+            if save {
+                workspace.save()?;
+            }
+            added
+        };
         chunks
     };
     let workspace = handle.read().await;
@@ -1334,7 +1355,7 @@ async fn save_workspace(
     Path(name): Path<String>,
 ) -> Result<Json<InfoResponse>, ApiError> {
     let handle = state.handle(&name).await?;
-    let workspace = handle.write().await;
+    let mut workspace = handle.write().await;
     workspace.save()?;
     let info = workspace.info();
     Ok(Json(InfoResponse {

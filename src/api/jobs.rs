@@ -33,7 +33,7 @@ use tokio::task::JoinHandle;
 use crate::edition::DocumentMeta;
 use crate::ids::md5_hex;
 use crate::parse::{parse_upload, ParsedAsset};
-use crate::pipeline::{index_document as pipeline_index_document, PipelineConfig};
+use crate::pipeline::PipelineConfig;
 use crate::store::records::{AssetRecord, DocStatus, DocStatusRecord};
 use crate::store::IndexOptions;
 
@@ -713,18 +713,25 @@ async fn index_with_rules(
     config: PipelineConfig,
 ) -> Result<usize, ApiError> {
     let handle = state.handle(&job.workspace).await?;
+    {
+        let workspace = handle.read().await;
+        crate::pipeline::ensure_local_vectors(&workspace)?;
+    }
+    // Chunking and rule extraction take the longest and need no workspace.
+    let prepared = crate::blocking::off_worker(|| {
+        crate::pipeline::prepare_rules(
+            text,
+            &job.source,
+            job.metadata.clone(),
+            &state.analyzer,
+            &job.options,
+            config.clone(),
+        )
+    })?;
     let mut workspace = handle.write().await;
-    let report = pipeline_index_document(
-        &mut workspace,
-        text,
-        &job.source,
-        job.metadata.clone(),
-        &state.analyzer,
-        &job.options,
-        config,
-    )?;
+    let report = crate::pipeline::llm::commit(&mut workspace, prepared, &state.analyzer, config)?;
     workspace.save()?;
-    Ok(report.chunks)
+    Ok(report.pipeline.chunks)
 }
 /// Run the configured parser and replace the raw input with its text.
 ///

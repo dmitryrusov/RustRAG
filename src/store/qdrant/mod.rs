@@ -530,7 +530,7 @@ impl Drop for QdrantStore {
             let _ = tx.send(client::Command::Shutdown);
         }
         if let Some(handle) = self.thread.lock().ok().and_then(|mut guard| guard.take()) {
-            let _ = handle.join();
+            let _ = crate::blocking::off_worker(|| handle.join());
         }
     }
 }

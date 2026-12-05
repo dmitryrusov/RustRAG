@@ -459,7 +459,7 @@ pub(super) async fn delete_documents(
     }
     let workspace = workspace(&state).await?;
     let mut workspace = workspace.write().await;
-    let report = workspace.remove_documents(&request.doc_ids)?;
+    let report = crate::blocking::off_worker(|| workspace.remove_documents(&request.doc_ids))?;
     workspace.save()?;
     workspace.persist_llm_cache()?;
     Ok(Json(json!({
@@ -483,7 +483,7 @@ pub(super) async fn clear_documents(
 ) -> Result<Json<Value>, ApiError> {
     let workspace = workspace(&state).await?;
     let mut workspace = workspace.write().await;
-    let report = workspace.clear()?;
+    let report = crate::blocking::off_worker(|| workspace.clear())?;
     workspace.save()?;
     workspace.persist_llm_cache()?;
     Ok(Json(json!({
