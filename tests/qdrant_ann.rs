@@ -29,6 +29,7 @@ struct Recorded {
     searches: Vec<Value>,
     collections: Vec<String>,
     scrolls: usize,
+    retrievals: Vec<Value>,
     batches: Vec<Value>,
 }
 
@@ -186,6 +187,30 @@ async fn scroll(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Va
     Json(json!({ "result": { "points": points, "next_page_offset": null }, "status": "ok" }))
 }
 
+/// `POST /points`: the points of the listed physical ids. The mock derives each
+/// stored point's id from its payload the way the store does.
+async fn retrieve(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
+    let mut state = state.lock().unwrap();
+    state.recorded.retrievals.push(body.clone());
+    let ids: Vec<&str> = body["ids"]
+        .as_array()
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let points: Vec<Value> = state
+        .points
+        .iter()
+        .filter(|point| {
+            let payload = &point["payload"];
+            match (payload["kind"].as_str(), payload["id"].as_str()) {
+                (Some(kind), Some(id)) => ids.contains(&point_uuid(kind, id).as_str()),
+                _ => false,
+            }
+        })
+        .cloned()
+        .collect();
+    Json(json!({ "result": points, "status": "ok" }))
+}
+
 struct Mock {
     address: String,
     runtime: tokio::runtime::Runtime,
@@ -214,6 +239,7 @@ impl Mock {
             let app = Router::new()
                 .route("/collections/{collection}/points/search", post(search))
                 .route("/collections/{collection}/points/scroll", post(scroll))
+                .route("/collections/{collection}/points", post(retrieve))
                 .route(
                     "/collections/{collection}/points/search/batch",
                     post(search_batch),
@@ -393,9 +419,17 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
     assert!(snapshot.relations.is_empty());
 
     let recorded = mock.state.lock().unwrap();
+    assert_eq!(recorded.recorded.scrolls, 0);
     assert_eq!(
-        recorded.recorded.scrolls, 1,
+        recorded.recorded.retrievals.len(),
+        1,
         "only the surviving vectors are read, by id"
+    );
+    let asked = &recorded.recorded.retrievals[0];
+    assert_eq!(asked["ids"], json!([point_uuid("chunk", &ids[0])]));
+    assert!(
+        asked.get("filter").is_none(),
+        "a lookup by point id carries no payload filter"
     );
     assert_eq!(
         recorded.recorded.searches.len(),
@@ -432,18 +466,14 @@ fn ann_query_searches_the_collection_and_filters_dates_locally() {
         let must = body["filter"]["must"].as_array().unwrap();
         assert_eq!(
             must.len(),
-            4,
-            "the workspace marker, the kind and the two window ends; the corpus-sized \
-             visible-id filter must be gone"
+            3,
+            "the kind and the two window ends; neither the workspace marker nor the \
+             corpus-sized visible-id filter"
         );
-        assert_eq!(
-            must[0],
-            json!({ "key": "rustrag", "match": { "value": true } })
-        );
-        assert_eq!(must[1]["key"], "kind");
-        assert_eq!(must[2]["should"][1]["range"]["lte"], json!(20210601));
-        assert_eq!(must[3]["should"][1]["range"]["gt"], json!(20210601));
-        kinds.push(must[1]["match"]["value"].as_str().unwrap().to_string());
+        assert_eq!(must[0]["key"], "kind");
+        assert_eq!(must[1]["should"][1]["range"]["lte"], json!(20210601));
+        assert_eq!(must[2]["should"][1]["range"]["gt"], json!(20210601));
+        kinds.push(must[0]["match"]["value"].as_str().unwrap().to_string());
     }
     kinds.sort();
     assert_eq!(kinds, ["chunk", "entity", "relation"]);

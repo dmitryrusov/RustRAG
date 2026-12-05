@@ -176,14 +176,21 @@ impl Workspace {
         let entity_names = by_ord(entity_names);
         let relation_ids = by_ord(relation_ids);
 
-        let mut wanted: HashSet<String> = chunk_ids.iter().cloned().collect();
-        wanted.extend(entity_names.iter().cloned());
-        wanted.extend(relation_ids.iter().cloned());
-        let records = if wanted.is_empty() {
-            Vec::new()
-        } else {
-            store.load_visible(&wanted)?
-        };
+        let keys: Vec<(VectorKind, String)> = chunk_ids
+            .iter()
+            .map(|id| (VectorKind::Chunk, id.clone()))
+            .chain(
+                entity_names
+                    .iter()
+                    .map(|name| (VectorKind::Entity, name.clone())),
+            )
+            .chain(
+                relation_ids
+                    .iter()
+                    .map(|id| (VectorKind::Relation, id.clone())),
+            )
+            .collect();
+        let records = store.load_visible(&keys)?;
 
         let (entities, relations, degrees) = match self.graph.as_ref() {
             Some(graph) => {

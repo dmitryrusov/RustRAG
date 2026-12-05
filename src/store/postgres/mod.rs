@@ -45,7 +45,7 @@ use crate::store::neo4j::GraphStoreConfig;
 use crate::store::qdrant::{QdrantStore, VectorStoreConfig};
 use crate::store::records::{
     AssetRecord, DocStatusRecord, DocumentRecord, LlmCacheEntry, StoredChunk, StoredEntity,
-    StoredRelation, VectorRecord,
+    StoredRelation, VectorKind, VectorRecord,
 };
 use crate::store::vector_ledger::VectorLedger;
 use crate::store::workspace::{
@@ -640,9 +640,12 @@ fn from_loaded(
             } else {
                 match as_of {
                     Some(_) => {
-                        let ids =
-                            visible_vector_ids(&loaded.chunks, &loaded.entities, &loaded.relations);
-                        qdrant.load_visible(&ids)?
+                        let keys = visible_vector_keys(
+                            &loaded.chunks,
+                            &loaded.entities,
+                            &loaded.relations,
+                        );
+                        qdrant.load_visible(&keys)?
                     }
                     None => {
                         let (vectors, loaded_ledger) = qdrant.load()?;
@@ -739,6 +742,39 @@ pub(super) fn visible_vector_ids(
         ));
     }
     ids
+}
+
+/// The `(kind, id)` of every vector a view over these records can need.
+///
+/// A relation vector is keyed by its endpoints joined in one of two ways, so
+/// both keys are listed; a key without a point is skipped by the lookup.
+pub(super) fn visible_vector_keys(
+    chunks: &[StoredChunk],
+    entities: &[StoredEntity],
+    relations: &[StoredRelation],
+) -> Vec<(VectorKind, String)> {
+    let mut keys = Vec::with_capacity(chunks.len() + entities.len() + 2 * relations.len());
+    keys.extend(
+        chunks
+            .iter()
+            .map(|chunk| (VectorKind::Chunk, chunk.id.clone())),
+    );
+    keys.extend(
+        entities
+            .iter()
+            .map(|entity| (VectorKind::Entity, entity.name.clone())),
+    );
+    for relation in relations {
+        keys.push((
+            VectorKind::Relation,
+            format!("{}{}", relation.src, relation.tgt),
+        ));
+        keys.push((
+            VectorKind::Relation,
+            crate::pipeline::relation_vector_id(&relation.src, &relation.tgt),
+        ));
+    }
+    keys
 }
 
 fn attach_stores(workspace: &mut Workspace, name: &str, stores: StoreConfigs<'_>) -> Result<()> {
@@ -848,5 +884,34 @@ mod tests {
         assert!(ids.contains("Кредитор→Должник"));
         assert!(ids.contains(&crate::pipeline::relation_vector_id("Кредитор", "Должник")));
         assert_eq!(ids.len(), 4);
+    }
+    #[test]
+    fn visible_keys_carry_their_kind() {
+        let chunk = StoredChunk {
+            id: "chunk-1".into(),
+            ..Default::default()
+        };
+        let entity = StoredEntity {
+            name: "alpha".into(),
+            ..Default::default()
+        };
+        let relation = StoredRelation {
+            src: "alpha".into(),
+            tgt: "beta".into(),
+            ..Default::default()
+        };
+        let keys = visible_vector_keys(&[chunk], &[entity], &[relation]);
+        assert_eq!(
+            keys,
+            [
+                (VectorKind::Chunk, "chunk-1".to_string()),
+                (VectorKind::Entity, "alpha".to_string()),
+                (VectorKind::Relation, "alphabeta".to_string()),
+                (
+                    VectorKind::Relation,
+                    crate::pipeline::relation_vector_id("alpha", "beta")
+                ),
+            ]
+        );
     }
 }

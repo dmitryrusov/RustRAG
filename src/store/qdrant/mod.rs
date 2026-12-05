@@ -252,17 +252,18 @@ impl QdrantStore {
         Ok((loaded.records, ledger))
     }
 
-    /// Read only vectors whose logical id is visible, ordered like [`load`].
+    /// Read only the vectors of the listed keys, ordered like [`load`].
     ///
-    /// The filter is applied by Qdrant, so a date-filtered view does not
-    /// download the superseded editions' vectors.
+    /// The points are fetched by their derived ids, so a date-filtered view
+    /// does not download the superseded editions' vectors.
     pub(super) fn load_visible(
         &self,
-        ids: &std::collections::HashSet<String>,
+        keys: &[(crate::store::records::VectorKind, String)],
     ) -> Result<Vec<VectorRecord>> {
-        let mut ids: Vec<String> = ids.iter().cloned().collect();
-        ids.sort();
-        self.ask(|reply| client::Command::LoadFiltered(ids, reply))
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.ask(|reply| client::Command::LoadFiltered(keys.to_vec(), reply))
     }
 
     /// Approximate top candidates without vectors, best score first (a point

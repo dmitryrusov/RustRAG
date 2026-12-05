@@ -294,6 +294,20 @@ All notable changes to RustRAG are documented here.
   `--vector-ann`, so it no longer loads every vector of `gost` at start (the
   graph pages read PostgreSQL by key).
 
+### Qdrant and PostgreSQL reads
+
+- The vectors of the candidates of an approximate query, and of a date-filtered
+  view of a workspace whose vectors live in Qdrant, are fetched by point id
+  (`POST /points`; the id derives from kind and logical id) instead of a payload
+  filter with the ids inside, 512 per request.
+- The approximate search filter no longer carries the `rustrag` marker: the
+  collection belongs to the workspace and every hit is decoded by its payload
+  kind and id. Counting, listing and clearing still use the marker.
+- A PostgreSQL workspace whose vectors live in Qdrant no longer queries
+  `rustrag_vectors` when it opens (a date view used to send every visible id in
+  `id = ANY(...)`). New index `rustrag_vectors (workspace, id)` for the
+  workspaces that keep their vectors in PostgreSQL.
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the

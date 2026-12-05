@@ -27,7 +27,7 @@ use crate::store::workspace::WorkspaceInfo;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-const DDL: [&str; 39] = [
+const DDL: [&str; 40] = [
     "CREATE TABLE IF NOT EXISTS rustrag_workspace (
         workspace TEXT PRIMARY KEY,
         format TEXT NOT NULL,
@@ -110,6 +110,7 @@ const DDL: [&str; 39] = [
         vector BYTEA NOT NULL,
         PRIMARY KEY (workspace, ord)
     )",
+    "CREATE INDEX IF NOT EXISTS rustrag_vectors_id ON rustrag_vectors (workspace, id)",
     "ALTER TABLE rustrag_workspace ADD COLUMN IF NOT EXISTS vector_store TEXT",
     "ALTER TABLE rustrag_workspace ADD COLUMN IF NOT EXISTS vector_collection TEXT",
     "ALTER TABLE rustrag_workspace ADD COLUMN IF NOT EXISTS graph_store TEXT",
@@ -1007,7 +1008,12 @@ impl Worker {
             read_payloads::<StoredEntity>(&pool, "rustrag_entities", &self.workspace).await?;
         let relations =
             read_payloads::<StoredRelation>(&pool, "rustrag_relations", &self.workspace).await?;
-        let vectors = read_vectors(&pool, &self.workspace).await?;
+        // A workspace whose vectors live in Qdrant keeps none here.
+        let vectors = if meta.vector_store.is_some() {
+            Vec::new()
+        } else {
+            read_vectors(&pool, &self.workspace).await?
+        };
         let assets = read_payloads::<AssetRecord>(&pool, "rustrag_assets", &self.workspace).await?;
         Ok(Some(Loaded {
             pipeline: meta.pipeline,
@@ -1056,8 +1062,14 @@ impl Worker {
             &date,
         )
         .await?;
-        let ids = visible_vector_ids(&chunks, &entities, &relations);
-        let vectors = read_vectors_visible(&pool, &self.workspace, &ids).await?;
+        // Qdrant holds the vectors of such a workspace and the caller reads
+        // them by key; sending every visible id here would be wasted.
+        let vectors = if meta.vector_store.is_some() {
+            Vec::new()
+        } else {
+            let ids = visible_vector_ids(&chunks, &entities, &relations);
+            read_vectors_visible(&pool, &self.workspace, &ids).await?
+        };
         // Assets are content-addressed and not windowed: a date-filtered view
         // still needs them to serve an image from any visible document.
         let assets = read_payloads::<AssetRecord>(&pool, "rustrag_assets", &self.workspace).await?;

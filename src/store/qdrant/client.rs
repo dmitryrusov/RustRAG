@@ -72,7 +72,7 @@ const PAYLOAD_INDEXES: [(&str, &str); 5] = [
     ("valid_to", "integer"),
 ];
 /// Visible ids per filtered scroll; bounds the JSON request body.
-const FILTER_BATCH: usize = 2048;
+const RETRIEVE_BATCH: usize = 512;
 /// Point ids per `has_id` sub-search of [`Client::search_within`].
 const WITHIN_BATCH: usize = 4096;
 /// Sub-searches per `/points/search/batch` request.
@@ -99,7 +99,7 @@ pub(super) enum Command {
     Load(std::sync::mpsc::Sender<Result<LoadedVectors>>),
     /// Read only the points whose payload `id` is listed.
     LoadFiltered(
-        Vec<String>,
+        Vec<(VectorKind, String)>,
         std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
     ),
     /// Approximate top candidates without their vectors: ids and kinds only,
@@ -173,7 +173,7 @@ impl Client {
         let mut trackable = true;
         // Each page is decoded and dropped before the next one is read, so the
         // peak is the decoded vectors plus one page, not every point as JSON.
-        self.scroll_pages(None, |page| {
+        self.scroll_pages(|page| {
             for value in page {
                 let payload = value.get("payload").unwrap_or(&Value::Null);
                 trackable &= payload.get("ord").and_then(Value::as_u64).is_some()
@@ -200,47 +200,41 @@ impl Client {
         })
     }
 
-    /// Load only points whose payload `id` is in `ids`.
+    /// Load the points of the listed `(kind, logical id)` keys.
     ///
-    /// Qdrant applies the filter while scrolling, so hidden editions never
-    /// cross the network. The visible ids come from the PostgreSQL window
-    /// filter; the result is sorted by payload `ord` exactly like a full load.
-    /// Ids are sent in bounded batches to keep the request body small.
-    async fn load_filtered(&self, ids: &[String]) -> Result<Vec<VectorRecord>> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut points = Vec::new();
-        for batch in ids.chunks(FILTER_BATCH) {
-            points.extend(self.scroll(Some(visible_filter(batch))).await?);
-        }
-        // Each scroll batch is already sorted; the merged view must be too,
-        // because retrieval relies on insertion order.
-        points.sort_by_key(|(ord, _)| *ord);
-        Ok(points.into_iter().map(|(_, record)| record).collect())
-    }
-
-    async fn scroll(&self, filter: Option<Value>) -> Result<Vec<(u64, VectorRecord)>> {
+    /// The physical point id is derived from the key, so this is a lookup by
+    /// id (`POST /points`), not a payload filter: no index is consulted and
+    /// the request carries 36 bytes per key. Keys without a point are skipped;
+    /// the result is sorted by payload `ord` exactly like a full load. Keys go
+    /// in bounded batches to keep both bodies small.
+    async fn load_filtered(&self, keys: &[(VectorKind, String)]) -> Result<Vec<VectorRecord>> {
         let mut points: Vec<(u64, VectorRecord)> = Vec::new();
-        self.scroll_pages(filter, |page| {
+        for batch in keys.chunks(RETRIEVE_BATCH) {
+            let ids: Vec<String> = batch.iter().map(|(kind, id)| point_id(*kind, id)).collect();
+            let body = json!({ "ids": ids, "with_payload": true, "with_vector": true });
+            let Some(response) = self
+                .post_optional(&self.collection_path("/points"), body)
+                .await?
+            else {
+                return Ok(Vec::new());
+            };
+            let page = response
+                .get("result")
+                .and_then(Value::as_array)
+                .ok_or_else(|| Error::Message("qdrant: retrieve response has no result".into()))?;
             for value in page {
                 let decoded = decode_point(value, points.len() as u64)?;
                 points.push(decoded);
             }
-            Ok(())
-        })
-        .await?;
+        }
+        // Each batch is unordered; the merged view must follow insertion
+        // order, because retrieval relies on it.
         points.sort_by_key(|(ord, _)| *ord);
-        Ok(points)
+        Ok(points.into_iter().map(|(_, record)| record).collect())
     }
 
-    /// Read every matching point, one page at a time, and hand each page to
-    /// `each`. A missing collection yields no page.
-    async fn scroll_pages(
-        &self,
-        filter: Option<Value>,
-        mut each: impl FnMut(&[Value]) -> Result<()>,
-    ) -> Result<()> {
+    /// Read every point, one page at a time, and hand each page to `each`. A missing collection yields no page.
+    async fn scroll_pages(&self, mut each: impl FnMut(&[Value]) -> Result<()>) -> Result<()> {
         let mut offset: Option<Value> = None;
         loop {
             let mut body = json!({
@@ -248,9 +242,6 @@ impl Client {
                 "with_payload": true,
                 "with_vector": true
             });
-            if let Some(filter) = &filter {
-                body["filter"] = filter.clone();
-            }
             if let Some(current) = &offset {
                 body["offset"] = current.clone();
             }
@@ -942,28 +933,20 @@ fn kind_from_str(value: &str) -> Result<VectorKind> {
     }
 }
 
-/// Filter for a visible-view scroll: payload `id` is one of `ids`.
-fn visible_filter(ids: &[String]) -> Value {
-    json!({
-        "must": [{ "key": "id", "match": { "any": ids } }]
-    })
-}
-
 /// Filter selecting only this workspace's points.
 fn workspace_filter() -> Value {
     json!({ "must": [{ "key": "rustrag", "match": { "value": true } }] })
 }
 
-/// Filter selecting this workspace's points of one kind, and with `as_of`
-/// only those whose window contains the date.
+/// Filter selecting the points of one kind, and with `as_of` only those whose
+/// window contains the date.
 ///
-/// A point without window fields (written before they existed) matches: it
-/// is filtered locally, as before.
+/// The collection belongs to the workspace, so no marker condition is needed:
+/// every result is decoded by payload `kind` and `id` anyway. A point without
+/// window fields (written before they existed) matches: it is filtered
+/// locally, as before.
 fn search_filter(kind: VectorKind, as_of: Option<Date>) -> Value {
-    let mut must = vec![
-        json!({ "key": "rustrag", "match": { "value": true } }),
-        json!({ "key": "kind", "match": { "value": kind_str(kind) } }),
-    ];
+    let mut must = vec![json!({ "key": "kind", "match": { "value": kind_str(kind) } })];
     if let Some(date) = as_of {
         let date = u64::from(date.compact());
         must.push(json!({ "should": [
@@ -1293,31 +1276,23 @@ mod tests {
     }
 
     #[test]
-    fn a_visible_filter_matches_payload_ids() {
-        let ids = vec!["chunk-1".to_string(), "договор".to_string()];
-        let filter = visible_filter(&ids);
-        assert_eq!(filter["must"][0]["key"], "id");
-        assert_eq!(filter["must"][0]["match"]["any"], json!(ids));
-    }
-
-    #[test]
     fn the_search_filter_keeps_points_in_force_and_points_without_a_window() {
         let plain = search_filter(VectorKind::Entity, None);
-        assert_eq!(plain["must"].as_array().unwrap().len(), 2);
-        assert_eq!(plain["must"][1]["match"]["value"], "entity");
+        assert_eq!(plain["must"].as_array().unwrap().len(), 1);
+        assert_eq!(plain["must"][0]["match"]["value"], "entity");
 
         let dated = search_filter(VectorKind::Chunk, Some(Date::parse("2008-03-01").unwrap()));
         let must = dated["must"].as_array().unwrap();
-        assert_eq!(must.len(), 4);
+        assert_eq!(must.len(), 3);
         assert_eq!(
-            must[2]["should"],
+            must[1]["should"],
             json!([
                 { "is_empty": { "key": "valid_from" } },
                 { "key": "valid_from", "range": { "lte": 20080301 } },
             ])
         );
         assert_eq!(
-            must[3]["should"],
+            must[2]["should"],
             json!([
                 { "is_empty": { "key": "valid_to" } },
                 { "key": "valid_to", "range": { "gt": 20080301 } },
