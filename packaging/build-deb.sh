@@ -15,7 +15,7 @@ target="${CARGO_TARGET_DIR:-target}"
 stage="dist/deb"
 pkgdir="$stage/rustrag_${version}_${arch}"
 
-cargo build --release --locked
+cargo build --release --locked --features migrate-mongodb,migrate-parquet
 rm -rf "$pkgdir"
 mkdir -p "$pkgdir/DEBIAN" "$pkgdir/usr/bin" "$pkgdir/usr/share/doc/rustrag" \
          "$pkgdir/usr/share/rustrag"

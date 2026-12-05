@@ -230,6 +230,17 @@ cargo build --release --locked
 
 The release profile uses fat LTO, one codegen unit and `panic = "abort"`.
 
+Two importers are optional Cargo features, off by default: `migrate-mongodb`
+(`rustrag migrate --format mongodb`) and `migrate-parquet` (GraphRAG tables stored as
+Parquet). They pull heavy dependencies and, on some Windows machines, a build script an
+antivirus engine blocks, so a plain `cargo build` and `cargo test` leave them out; without
+them the command says how to rebuild, and GraphRAG CSV or JSON still import. The packages
+below include both:
+
+```bash
+cargo build --release --locked --features migrate-mongodb,migrate-parquet
+```
+
 ### Packages
 
 The repository contains packaging scripts for the common deployment forms:
@@ -629,9 +640,9 @@ contract. They are not RustRAG identifiers and are not written to a RustRAG work
 | LightRAG PostgreSQL | `--format postgres` | Reads `LIGHTRAG_*` tables; source connection is read-only. |
 | LightRAG Qdrant | `--format qdrant` | Reads `lightrag_vdb_chunks`, `lightrag_vdb_entities`, `lightrag_vdb_relationships`. |
 | LightRAG Neo4j | `--format neo4j` | Adds the graph to an existing workspace with chunks. |
-| LightRAG MongoDB | `--format mongodb` | Reads `vdb_*`, `full_docs`, `text_chunks`, `doc_status`, `llm_response_cache`. |
-| GraphRAG tables | `--format graphrag` | Parquet, CSV or JSON; document and chunk ids are recomputed. |
-| GraphRAG Parquet | `--format parquet` | Alias of the GraphRAG importer for Parquet-only directories. |
+| LightRAG MongoDB | `--format mongodb` | Needs the `migrate-mongodb` feature (in the packages). Reads `vdb_*`, `full_docs`, `text_chunks`, `doc_status`, `llm_response_cache`. |
+| GraphRAG tables | `--format graphrag` | Parquet (feature `migrate-parquet`, in the packages), CSV or JSON; document and chunk ids are recomputed. |
+| GraphRAG Parquet | `--format parquet` | Alias of the GraphRAG importer for Parquet-only directories; needs `migrate-parquet`. |
 
 ### From a LightRAG working directory
 

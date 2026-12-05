@@ -58,7 +58,7 @@ docker run --rm --name rustrag-linux-build \
     curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --profile minimal --default-toolchain 1.99.1 >/dev/null
     . /root/.cargo/env
-    cargo build --offline --release --locked
+    cargo build --offline --release --locked --features migrate-mongodb,migrate-parquet
     packaging/build-deb.sh
     packaging/build-rpm.sh
   '

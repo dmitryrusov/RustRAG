@@ -318,6 +318,17 @@ All notable changes to RustRAG are documented here.
   ranked and get an id `String`. Scores and the order of equal scores are
   unchanged.
 
+### Build
+
+- The MongoDB and Parquet importers are Cargo features, `migrate-mongodb` and
+  `migrate-parquet`, off by default. Their dependencies pull `getrandom 0.4`,
+  whose build script an antivirus engine blocks on some Windows machines, so a
+  plain `cargo test` could not build there. Without a feature the command
+  reports how to enable it (GraphRAG CSV and JSON import without Parquet; a
+  table that exists only as Parquet is an error); the API is unchanged
+  (`MongoSource`, `migrate_mongodb`). The packages, the release build in CI and
+  `packaging/*` enable both; CI also tests with the features on.
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the

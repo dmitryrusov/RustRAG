@@ -12,7 +12,7 @@ version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
 topdir="dist/rpmbuild"
 target="${CARGO_TARGET_DIR:-target}"
 
-cargo build --release --locked
+cargo build --release --locked --features migrate-mongodb,migrate-parquet
 
 rm -rf "$topdir"
 mkdir -p "$topdir"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}

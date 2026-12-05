@@ -13,7 +13,7 @@ target="${TARGET:-x86_64-pc-windows-gnu}"
 stage="dist/windows"
 
 rustup target add "$target" >/dev/null 2>&1 || true
-cargo build --release --locked --target "$target"
+cargo build --release --locked --features migrate-mongodb,migrate-parquet --target "$target"
 
 rm -rf "$stage"
 mkdir -p "$stage/data"

@@ -17,7 +17,7 @@ Set-Location $root
 $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 Write-Host "building rustrag $version for Windows x64"
 
-cargo build --offline --release
+cargo build --offline --release --features migrate-mongodb,migrate-parquet
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 $stage = Join-Path $root "dist/windows"

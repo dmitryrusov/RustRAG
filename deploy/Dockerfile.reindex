@@ -10,6 +10,9 @@ FROM rust:bookworm AS build
 # release: fat LTO, for the image that indexes the corpus. fast: no LTO, a build in
 # about two minutes, for trying the current source.
 ARG PROFILE=release
+# Cargo features of the build (migrate-mongodb, migrate-parquet); the indexing
+# image does not import from them.
+ARG FEATURES=""
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
@@ -17,7 +20,7 @@ COPY src ./src
 COPY data ./data
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --profile "$PROFILE" --locked \
+    cargo build --profile "$PROFILE" --locked ${FEATURES:+--features "$FEATURES"} \
     && cp "target/$PROFILE/rustrag" /tmp/rustrag
 
 FROM debian:bookworm-slim

@@ -10,6 +10,9 @@
 //!
 //! Every test uses its own database (`rustrag_migrate_<pid>_<nanos>`), so a
 //! failure cannot collide with a concurrent run, and drops it at the end.
+//! Needs `--features migrate-mongodb`.
+
+#![cfg(feature = "migrate-mongodb")]
 
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};

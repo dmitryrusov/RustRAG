@@ -15,6 +15,7 @@
 //! and embeddings must be added later through the API `/records` endpoint.
 //! LanceDB embeddings remain out of scope: this crate does not read them.
 
+#[cfg(feature = "migrate-parquet")]
 #[path = "parquet.rs"]
 mod parquet;
 
@@ -355,7 +356,11 @@ fn read_table(source: &Path, stems: &[&str]) -> Result<Option<Vec<Map<String, Va
         for stem in stems {
             let path = base.join(format!("{stem}.parquet"));
             if path.exists() {
-                return read_parquet(&path).map(Some);
+                // Without Parquet support a CSV or JSON of the same table is
+                // used; only a table that exists as Parquet alone is an error.
+                if cfg!(feature = "migrate-parquet") || !has_text_table(base, stems) {
+                    return read_parquet(&path).map(Some);
+                }
             }
         }
         for stem in stems {
@@ -374,7 +379,26 @@ fn read_table(source: &Path, stems: &[&str]) -> Result<Option<Vec<Map<String, Va
     Ok(None)
 }
 
+/// True when `base` holds the table as CSV or JSON.
+fn has_text_table(base: &Path, stems: &[&str]) -> bool {
+    stems.iter().any(|stem| {
+        ["csv", "json"]
+            .iter()
+            .any(|extension| base.join(format!("{stem}.{extension}")).exists())
+    })
+}
+
+#[cfg(not(feature = "migrate-parquet"))]
+fn read_parquet(path: &Path) -> Result<Vec<Map<String, Value>>> {
+    Err(Error::Message(format!(
+        "{}: this build cannot read Parquet; export the table as CSV or JSON, or rebuild \
+         with `--features migrate-parquet` (the release packages include it)",
+        path.display()
+    )))
+}
+
 /// Reads a Parquet table and feeds its rows through the CSV/JSON row mapping.
+#[cfg(feature = "migrate-parquet")]
 fn read_parquet(path: &Path) -> Result<Vec<Map<String, Value>>> {
     let mut rows = Vec::new();
     for value in parquet::read_table(path)? {

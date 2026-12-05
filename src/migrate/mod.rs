@@ -44,7 +44,8 @@
 //! filters points by `workspace_id`, rebuilds documents from chunk payloads and
 //! takes entities, relations and embeddings from the same points.
 //!
-//! The source MongoDB backend is handled by [`migrate_mongodb`]: it
+//! The source MongoDB backend is handled by [`migrate_mongodb`] (feature
+//! `migrate-mongodb`; a build without it reports how to enable it): it
 //! reads the `{workspace}_`-prefixed collections (`full_docs`, `text_chunks`,
 //! `vdb_*`, `doc_status`, `llm_response_cache`), rebuilds documents and graph
 //! records from the stored payloads and keeps their ids.
@@ -72,7 +73,7 @@ mod documents;
 mod graph;
 mod graphml;
 mod graphrag;
-mod mongodb;
+mod mongodb_source;
 mod neo4j;
 mod payload;
 mod postgres;
@@ -100,7 +101,13 @@ use crate::store::Workspace;
 use documents::{build_documents, BuiltDocuments};
 use graph::build_graph;
 pub use graphrag::migrate_graphrag;
-pub use mongodb::{migrate_mongodb, MongoSource};
+#[cfg(feature = "migrate-mongodb")]
+mod mongodb;
+#[cfg(not(feature = "migrate-mongodb"))]
+#[path = "mongodb_off.rs"]
+mod mongodb;
+pub use mongodb::migrate_mongodb;
+pub use mongodb_source::MongoSource;
 pub use neo4j::{migrate_neo4j, Neo4jSource};
 pub use postgres::migrate_postgres;
 pub use qdrant::{migrate_qdrant, QdrantSource};

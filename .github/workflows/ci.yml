@@ -28,10 +28,14 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Tests
         run: cargo test --all-targets
+      - name: Clippy with the migration features
+        run: cargo clippy --all-targets --features migrate-mongodb,migrate-parquet -- -D warnings
+      - name: Tests with the migration features
+        run: cargo test --all-targets --features migrate-mongodb,migrate-parquet
       - name: Doc tests
         run: cargo test --doc
       - name: Release build
-        run: cargo build --release
+        run: cargo build --release --features migrate-mongodb,migrate-parquet
 
   package:
     name: package (${{ matrix.target }})

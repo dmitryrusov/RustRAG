@@ -681,6 +681,25 @@ fn mongo_source_debug_hides_the_password() {
     assert!(format!("{plain:?}").contains("mongodb://127.0.0.1:27017/lightrag"));
 }
 
+#[cfg(not(feature = "migrate-mongodb"))]
+#[test]
+fn mongo_import_names_the_feature_without_it() {
+    let root = temp_root("mongo-off");
+    let workspace = root.join("ws");
+    let error = migrate_mongodb(
+        &MongoSource::new("mongodb://127.0.0.1:1/lightrag"),
+        &workspace,
+        &analyzer(),
+        &MigrateOptions::default(),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("migrate-mongodb"), "{error}");
+    assert!(!workspace.exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(feature = "migrate-mongodb")]
 #[tokio::test]
 async fn mongo_import_refuses_a_nested_async_runtime() {
     let root = temp_root("mongo-runtime");

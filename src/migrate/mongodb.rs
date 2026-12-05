@@ -68,6 +68,7 @@ use serde_json::{Map, Value};
 
 use super::documents::build_documents;
 use super::graph::record_scope;
+use super::mongodb_source::MongoSource;
 use super::payload::{
     entity_description, push_vector_record, redact_url, relation_content_parts, relation_weight,
     retain_one_dimension,
@@ -93,39 +94,6 @@ const DOC_STATUS: &str = "doc_status";
 const LLM_CACHE: &str = "llm_response_cache";
 /// Database the source uses when the connection string names none.
 const DEFAULT_DATABASE: &str = "lightrag";
-
-/// Connection details for a reference implementation MongoDB deployment.
-#[derive(Clone)]
-pub struct MongoSource {
-    /// MongoDB connection string. When the URL names a database
-    /// (`mongodb://host:27017/lightrag`), that database is read; a URL
-    /// without one falls back to the source's default database. A URL
-    /// with a password is accepted but never printed.
-    pub url: String,
-    /// The reference implementation workspace whose collections are prefixed with `{workspace}_`.
-    /// `None` reads the unprefixed names.
-    pub workspace: Option<String>,
-}
-
-impl MongoSource {
-    /// Connection string without a workspace prefix.
-    pub fn new(url: impl Into<String>) -> Self {
-        Self {
-            url: url.into(),
-            workspace: None,
-        }
-    }
-}
-
-impl fmt::Debug for MongoSource {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("MongoSource")
-            .field("url", &redact_url(&self.url))
-            .field("workspace", &self.workspace)
-            .finish()
-    }
-}
 
 /// Migrate a source MongoDB workspace into a workspace directory.
 ///
