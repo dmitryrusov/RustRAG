@@ -26,16 +26,15 @@ docker compose -f deploy/compose.yml up -d --build
 docker compose -f deploy/compose.yml ps
 ```
 
-The first run builds `rustrag:0.65.0` from the release `.deb` and
+The first run builds `rustrag:0.66.0` from the release `.deb` and
 `sdrag-frida-embed:latest`, and pulls the Qdrant, PostgreSQL and Python images.
 The `.deb` checksum is pinned in `deploy/Dockerfile` and verified against the
 release `SHA256SUMS`; override it with `RUSTRAG_DEB_SHA256` only for a local
 build.
 
-**The `rustrag` image is the release:** it has none of the changes after the
-`v0.65.0` tag (SIGTERM shutdown, retrieval fixes, the date window in Qdrant), and
-`docker compose up --build` does not rebuild it from source. For the current
-source:
+**The `rustrag` image is the release:** it is the `v0.66.0` tag, with none of the
+changes after it, and `docker compose up --build` does not rebuild it from source.
+For the source after the tag:
 
 ```powershell
 docker compose -f deploy/compose.yml -f deploy/compose.source.yml up -d --build rustrag
@@ -43,9 +42,9 @@ docker compose -f deploy/compose.yml -f deploy/compose.source.yml up -d --build 
 
 `compose.source.yml` builds the service from `deploy/Dockerfile.reindex` into the
 `rustrag:source` image (profile `release`, about 6 minutes; with
-`$env:RUSTRAG_PROFILE = "fast"` no LTO, about 2 minutes). Both builds report
-`rustrag 0.65.0`; a command the release lacks tells them apart:
-`docker run --rm --entrypoint rustrag rustrag:source workspace sync-windows --help`.
+`$env:RUSTRAG_PROFILE = "fast"` no LTO, about 2 minutes). Right after a
+release both builds are the same and report `rustrag 0.66.0`; once a change lands
+after the tag, only what was built from `src` tells them apart.
 
 A Qdrant collection written before the payload had a date window needs the
 windows once (reads and writes payloads only; `gost`: 165,821 points in 208 s):

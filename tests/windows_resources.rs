@@ -8,7 +8,7 @@ use windows_resources::{manifest, numeric_version, resource_script, Identity};
 
 #[test]
 fn the_cargo_version_becomes_four_numbers() {
-    assert_eq!(numeric_version("0.65.0"), [0, 65, 0, 0]);
+    assert_eq!(numeric_version("0.66.0"), [0, 66, 0, 0]);
     assert_eq!(numeric_version("1.2.3-rc.1"), [1, 2, 3, 0]);
     assert_eq!(numeric_version("2.0.1+build5"), [2, 0, 1, 0]);
     assert_eq!(numeric_version("7"), [7, 0, 0, 0]);
@@ -19,7 +19,7 @@ fn the_cargo_version_becomes_four_numbers() {
 fn the_script_names_the_product_and_the_version() {
     let script = resource_script(
         &Identity {
-            version: "0.65.0",
+            version: "0.66.0",
             description: "A \"quoted\" description",
         },
         "C:\\target\\out\\rustrag.manifest",
@@ -28,10 +28,10 @@ fn the_script_names_the_product_and_the_version() {
         script.starts_with("1 24 \"C:/target/out/rustrag.manifest\"\n"),
         "{script}"
     );
-    assert!(script.contains("FILEVERSION 0,65,0,0"));
-    assert!(script.contains("PRODUCTVERSION 0,65,0,0"));
-    assert!(script.contains("VALUE \"FileVersion\", \"0.65.0.0\""));
-    assert!(script.contains("VALUE \"ProductVersion\", \"0.65.0\""));
+    assert!(script.contains("FILEVERSION 0,66,0,0"));
+    assert!(script.contains("PRODUCTVERSION 0,66,0,0"));
+    assert!(script.contains("VALUE \"FileVersion\", \"0.66.0.0\""));
+    assert!(script.contains("VALUE \"ProductVersion\", \"0.66.0\""));
     assert!(script.contains("VALUE \"ProductName\", \"RustRAG\""));
     assert!(script.contains("VALUE \"CompanyName\", \"RustRAG\""));
     assert!(script.contains("VALUE \"OriginalFilename\", \"rustrag.exe\""));

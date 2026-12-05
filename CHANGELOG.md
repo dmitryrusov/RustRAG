@@ -4,6 +4,8 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+## 0.66.0 - 2026-12-05
+
 ### Shutdown
 
 - `serve` stops on SIGTERM and Ctrl+C. It stops accepting connections, waits for
@@ -38,9 +40,9 @@ All notable changes to RustRAG are documented here.
   verified.
 - `deploy/compose.source.yml` builds the `rustrag` service from the current
   source (`deploy/Dockerfile.reindex`, image `rustrag:source`, profile from
-  `RUSTRAG_PROFILE`). The default `rustrag:0.65.0` image installs the release
-  `.deb` and has none of the changes after the tag; the compose file and the
-  deploy README say so.
+  `RUSTRAG_PROFILE`). The default `rustrag` image installs the release `.deb` and
+  has none of the changes after the tag; the compose file and the deploy README
+  say so.
 
 ### Editions
 

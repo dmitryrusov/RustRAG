@@ -6,7 +6,7 @@ name: rustrag
 #   postgres — PostgreSQL: граф воркспейсов (сущности, occurrence, связи).
 #   llm      — Gemma 4 E4B (GGUF Q4_K_M) на llama.cpp, OpenAI-совместимый API.
 #   embed    — USER-bge-m3 (dense 1024) на CUDA, /v1/embeddings.
-#   rustrag  — приложение (релизный образ 0.65.0), WebUI + REST. Из текущего
+#   rustrag  — приложение (релизный образ 0.66.0), WebUI + REST. Из текущего
 #              кода: -f deploy/compose.source.yml (см. этот файл).
 #   openai   — OpenAI-совместимый шлюз для внешних приложений.
 #
@@ -141,14 +141,14 @@ services:
       - default
 
   rustrag:
-    # Релиз с GitHub: правок после тега v0.65.0 здесь нет. Текущий код —
+    # Релиз с GitHub (v0.66.0); правки после тега в нём отсутствуют. Текущий код —
     # deploy/compose.source.yml (образ rustrag:source).
     build:
       context: ..
       dockerfile: deploy/Dockerfile
       args:
-        RUSTRAG_VERSION: "0.65.0"
-    image: rustrag:0.65.0
+        RUSTRAG_VERSION: "0.66.0"
+    image: rustrag:0.66.0
     container_name: rustrag
     restart: unless-stopped
     # Сервер ждёт текущий запрос и документ до RUSTRAG_SHUTDOWN_TIMEOUT_SECS (30 с).
@@ -263,7 +263,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile.reindex
-    image: rustrag-reindex:0.65.0
+    image: rustrag-reindex:0.66.0
     container_name: rustrag-reindex
     restart: unless-stopped
     stop_grace_period: 45s
@@ -318,7 +318,7 @@ services:
   # Dedicated graph UI: opens directly on the metallurgy domain graph.
   rustrag-graph:
     profiles: ["graph"]
-    image: rustrag:0.65.0
+    image: rustrag:0.66.0
     container_name: rustrag-graph
     restart: unless-stopped
     stop_grace_period: 45s

@@ -7,9 +7,9 @@
 # RUSTRAG_VERSION when a newer release is published, and update the checksum.
 FROM debian:bookworm-slim
 
-ARG RUSTRAG_VERSION=0.65.0
-# SHA-256 of the published `rustrag_0.65.0_amd64.deb` (see release SHA256SUMS).
-ARG RUSTRAG_DEB_SHA256=ce9e990071c19023417248f620e0080619c16ac3b7c7b0f835e8bcbe7a36e42a
+ARG RUSTRAG_VERSION=0.66.0
+# SHA-256 of the published `rustrag_0.66.0_amd64.deb` (see release SHA256SUMS).
+ARG RUSTRAG_DEB_SHA256=e6e487736d8f8e92f8713eff51a7219eb410e944c049eaf947ed5f540bca4e66
 ARG RUSTRAG_DEB_URL=https://github.com/dmitryrusov/RustRAG/releases/download/v${RUSTRAG_VERSION}/rustrag_${RUSTRAG_VERSION}_amd64.deb
 
 RUN apt-get update \
