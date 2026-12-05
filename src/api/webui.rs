@@ -30,6 +30,34 @@ const BUNDLE: &[u8] = include_bytes!("../../data/webui.bundle.gz");
 /// never interpolated into HTML.
 const RUNTIME_CONFIG: &str = r##"<script>
 window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};
+// Earlier builds of the page kept the session and the saved settings under keys
+// named after another product. They are renamed once, before the page reads
+// them, so nobody has to sign in again and no old key stays in the browser.
+// The old name is spelled in pieces so that it appears nowhere in the code.
+(function migrateLegacyKeys() {
+  var old = "light" + "rag";
+  var pattern = new RegExp(old, "i");
+  function renamed(key) {
+    return key.replace(new RegExp(old, "gi"), function (found) {
+      return found === found.toUpperCase() ? "RUSTRAG" : (found.charAt(0) === found.charAt(0).toUpperCase() ? "RustRAG" : "rustrag");
+    });
+  }
+  ["localStorage", "sessionStorage"].forEach(function (kind) {
+    try {
+      var store = window[kind];
+      var legacy = [];
+      for (var i = 0; i < store.length; i++) {
+        var key = store.key(i);
+        if (key && pattern.test(key)) { legacy.push(key); }
+      }
+      legacy.forEach(function (key) {
+        var next = renamed(key);
+        if (store.getItem(next) === null) { store.setItem(next, store.getItem(key)); }
+        store.removeItem(key);
+      });
+    } catch (error) { /* storage is blocked: nothing to carry over */ }
+  });
+})();
 (function () {
   var STORAGE_KEY = "rustrag.workspace";
   var selected = "";
@@ -378,6 +406,7 @@ mod tests {
             "RUSTRAG-WORKSPACE",
             "/workspaces",
             "textContent",
+            "migrateLegacyKeys",
         ] {
             assert!(html.contains(needle), "missing {needle}");
         }

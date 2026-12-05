@@ -41,8 +41,9 @@ All notable changes to RustRAG are documented here.
   storage keys (`RUSTRAG-API-TOKEN`, ...), the page config (`window.__RUSTRAG_CONFIG__`),
   the console tags and the link of the repository button, which now points to
   RustRAG. A test checks that no page of the bundle names the other product.
-  Settings saved in the browser under the old key names are not carried over:
-  the page asks to log in once and starts with default query settings.
+  A browser that still holds the old keys has them renamed once, before the page
+  reads them (the injected script `migrateLegacyKeys`): the session and the saved
+  settings carry over and no old key stays in `localStorage` or `sessionStorage`.
 
 ## 0.66.0 - 2026-12-05
 
