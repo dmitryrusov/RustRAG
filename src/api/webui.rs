@@ -105,6 +105,13 @@ window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rus
         if (name) { names.push(name); }
       }
       names.sort(function (left, right) { return left < right ? -1 : (left > right ? 1 : 0); });
+      if (selected && names.indexOf(selected) < 0) {
+        // The saved workspace was deleted: every request would answer 404. Forget
+        // it and start again on the default one (the flag stops a reload loop).
+        var forgotten = false;
+        try { window.localStorage.removeItem(STORAGE_KEY); forgotten = true; } catch (error) { forgotten = false; }
+        if (forgotten) { window.location.reload(); return; }
+      }
       names = names.slice(0, 100);
       if (names.length === 0) { return; }
       var select = document.createElement("select");
@@ -363,5 +370,22 @@ mod tests {
         assert!(RUNTIME_CONFIG.contains(
             r#"window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};"#
         ));
+    }
+
+    #[test]
+    fn a_deleted_workspace_is_forgotten_by_the_page() {
+        // A saved workspace that is not in `/workspaces` made every request answer
+        // 404 while the selector showed "default". The page drops the saved name
+        // and reloads once; the reload only follows a successful removal.
+        let forget = RUNTIME_CONFIG
+            .find("names.indexOf(selected) < 0")
+            .expect("the check of the saved workspace");
+        let tail = &RUNTIME_CONFIG[forget..];
+        let remove = tail
+            .find("removeItem(STORAGE_KEY)")
+            .expect("forget the name");
+        let reload = tail.find("location.reload()").expect("reload");
+        assert!(remove < reload, "reload only after the name is removed");
+        assert!(tail[..reload].contains("if (forgotten)"), "no reload loop");
     }
 }

@@ -264,6 +264,13 @@ All notable changes to RustRAG are documented here.
   number. Stored ordinals need no migration. A Qdrant scroll page holds 1024
   points with vectors or 4096 payloads (was 256).
 
+### Web page
+
+- A workspace saved in the browser that no longer exists is forgotten. The page
+  used to keep sending it, so every query answered 404 "workspace not found"
+  while the selector showed "default". It now drops a name missing from
+  `/workspaces` and reloads once.
+
 ### Chunking
 
 - A chunk never starts or ends inside a word. The fixed-window strategy (`f`)
