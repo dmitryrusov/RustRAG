@@ -697,7 +697,7 @@ pub(super) async fn prepare(
             }
         }
     }
-    build_plan(request, text, plan, state.query_defaults().max_total_tokens)
+    build_plan(request, text, plan, &state.query_defaults())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -789,7 +789,7 @@ fn build_plan(
     request: &QueryRequest,
     text: &str,
     plan: RetrievalPlan,
-    default_total_tokens: usize,
+    defaults: &crate::api::settings::QueryDefaults,
 ) -> Result<AnswerPlan, ApiError> {
     if plan.result.is_empty() {
         return Ok(AnswerPlan::empty(plan.mode));
@@ -799,12 +799,15 @@ fn build_plan(
         mode: plan.mode,
         max_total_tokens: request
             .max_total_tokens
-            .unwrap_or(default_total_tokens)
+            .unwrap_or(defaults.max_total_tokens)
             .clamp(256, 200_000),
-        max_entity_tokens: request.max_entity_tokens.unwrap_or(6000).clamp(64, 100_000),
+        max_entity_tokens: request
+            .max_entity_tokens
+            .unwrap_or(defaults.max_entity_tokens)
+            .clamp(64, 100_000),
         max_relation_tokens: request
             .max_relation_tokens
-            .unwrap_or(8000)
+            .unwrap_or(defaults.max_relation_tokens)
             .clamp(64, 100_000),
         ..ContextOptions::default()
     };

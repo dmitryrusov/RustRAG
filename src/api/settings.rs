@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
+/// Least room the context keeps for chunks, which carry the evidence.
+const MIN_CHUNK_TOKENS: usize = 2000;
+
 /// Defaults applied to a query request that does not name them.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -26,6 +29,11 @@ pub struct QueryDefaults {
     /// Token budget of the context sent to the LLM. The model's window must hold
     /// it together with the question and the answer.
     pub max_total_tokens: usize,
+    /// Part of that budget for entity descriptions.
+    pub max_entity_tokens: usize,
+    /// Part of that budget for relation descriptions. What is left of the total
+    /// goes to chunks, the evidence itself (table rows included).
+    pub max_relation_tokens: usize,
 }
 
 impl Default for QueryDefaults {
@@ -35,7 +43,9 @@ impl Default for QueryDefaults {
             top_k: 40,
             chunk_top_k: 20,
             threshold: 0.0,
-            max_total_tokens: 6000,
+            max_total_tokens: 12_000,
+            max_entity_tokens: 1500,
+            max_relation_tokens: 2500,
         }
     }
 }
@@ -62,10 +72,28 @@ impl QueryDefaults {
                 "threshold must be between 0.0 and 1.0".into(),
             ));
         }
-        if !(256..=200_000).contains(&self.max_total_tokens) {
+        if !(1024..=200_000).contains(&self.max_total_tokens) {
             return Err(Error::Message(
-                "max_total_tokens must be between 256 and 200000".into(),
+                "max_total_tokens must be between 1024 and 200000".into(),
             ));
+        }
+        for (name, value) in [
+            ("max_entity_tokens", self.max_entity_tokens),
+            ("max_relation_tokens", self.max_relation_tokens),
+        ] {
+            if !(64..=100_000).contains(&value) {
+                return Err(Error::Message(format!(
+                    "{name} must be between 64 and 100000"
+                )));
+            }
+        }
+        if self.max_entity_tokens + self.max_relation_tokens + MIN_CHUNK_TOKENS
+            > self.max_total_tokens
+        {
+            return Err(Error::Message(format!(
+                "max_entity_tokens + max_relation_tokens must leave at least {MIN_CHUNK_TOKENS} \
+                 tokens of max_total_tokens for chunks"
+            )));
         }
         Ok(())
     }
@@ -154,7 +182,9 @@ mod tests {
                 top_k: 12,
                 chunk_top_k: 4,
                 threshold: 0.25,
-                max_total_tokens: 4096,
+                max_total_tokens: 8192,
+                max_entity_tokens: 1000,
+                max_relation_tokens: 1500,
             },
         };
         store.update(settings.clone()).unwrap();
@@ -164,15 +194,28 @@ mod tests {
     }
 
     #[test]
-    fn the_default_context_budget_fits_a_small_llm_window() {
+    fn the_default_context_budget_fits_the_window_and_leaves_room_for_chunks() {
         let defaults = QueryDefaults::default();
-        assert!(defaults.max_total_tokens <= 8192 - 1024);
+        // One LLM slot is 16384 tokens; the question and the answer need some.
+        assert!(defaults.max_total_tokens + 2048 <= 16_384);
+        // Entities and relations may not crowd the chunks out: with a budget
+        // that was too small for all three, mix queries returned no chunk.
+        let chunks =
+            defaults.max_total_tokens - defaults.max_entity_tokens - defaults.max_relation_tokens;
+        assert!(chunks >= 4000, "{chunks} tokens left for chunks");
         let mut settings = Settings::default();
         settings.query.max_total_tokens = 100;
         assert!(store("budget").update(settings).is_err());
+        let mut settings = Settings::default();
+        settings.query.max_total_tokens = 4000;
+        assert!(
+            store("crowded").update(settings).is_err(),
+            "entities and relations would take the whole budget"
+        );
         // A settings file written before the field existed still loads.
         let old: Settings = serde_json::from_str(r#"{"query":{"mode":"mix","top_k":40}}"#).unwrap();
-        assert_eq!(old.query.max_total_tokens, 6000);
+        assert_eq!(old.query.max_total_tokens, 12_000);
+        assert_eq!(old.query.max_entity_tokens, 1500);
     }
 
     #[test]

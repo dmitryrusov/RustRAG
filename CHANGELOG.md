@@ -266,11 +266,16 @@ All notable changes to RustRAG are documented here.
 
 ### Query defaults
 
-- The token budget of the context sent to the LLM (`max_total_tokens`) is a
-  query default on the admin page, 6000 unless a request names its own. It was
-  fixed at 30000, which cannot fit the 8192-token window of one LLM slot: a
-  query to a large workspace failed with `exceed_context_size`. A settings file
-  written before the field existed keeps working.
+- The token budgets of the context sent to the LLM are query defaults on the
+  admin page: `max_total_tokens` 12000, of which `max_entity_tokens` 1500 and
+  `max_relation_tokens` 2500; what is left (at least 2000, 4000 by default) goes
+  to chunks, the evidence. A request that names its own value keeps it. The
+  total used to be fixed at 30000, which cannot fit the window of one LLM slot
+  (a query to a large workspace failed with `exceed_context_size`), and a first
+  attempt with 6000 beside entity and relation caps of 6000 and 8000 left no
+  room for chunks at all (`mix` returned none). The validation refuses budgets
+  that crowd the chunks out. A settings file written before the fields existed
+  keeps working. The LLM service runs 4 slots of 16384 tokens.
 
 ### Web page
 
