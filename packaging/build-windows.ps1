@@ -28,6 +28,8 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force (Join-Path $stage "data") | Out-Null
 
 Copy-Item "target/release/rustrag.exe" $stage
+# Authenticode signature; without a certificate the exe stays unsigned (sign-exe.ps1).
+& (Join-Path $PSScriptRoot "sign-exe.ps1") (Join-Path $stage "rustrag.exe")
 Copy-Item "README.md", "LICENSE", "data/README.md" $stage
 Copy-Item "data/ru.lrdict.gz" (Join-Path $stage "data")
 Copy-Item "data/ru_context.tsv.gz" (Join-Path $stage "data")

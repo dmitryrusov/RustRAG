@@ -253,7 +253,25 @@ bash packaging/build-windows.sh   # dist/rustrag_<version>_windows_x64.zip
 
 On a Windows host, `packaging/build-windows.ps1` produces and smoke-tests the portable archive.
 Each archive contains the executable, the README, the license and the optional bundled data
-assets. `packaging/sign.sh` writes `dist/SHA256SUMS` and signs it when a GPG key is configured.
+assets. `packaging/sign.sh` (`sign.ps1` on Windows) writes `dist/SHA256SUMS` and signs it when a GPG
+key is configured.
+
+Release checks, in this order:
+
+1. `packaging/build-windows.ps1` signs `rustrag.exe` with Authenticode (`packaging/sign-exe.ps1`,
+   `signtool`) when a certificate is configured: `RUSTRAG_SIGN_PFX` and `RUSTRAG_SIGN_PFX_PASSWORD`,
+   or `RUSTRAG_SIGN_PFX_BASE64` (a CI secret), or `RUSTRAG_SIGN_THUMBPRINT` for the Windows store;
+   `RUSTRAG_SIGN_TIMESTAMP` overrides the timestamp server. Without a certificate the exe stays
+   unsigned; `RUSTRAG_REQUIRE_SIGNING=1` makes that an error for a release (the same switch makes a
+   missing GPG key an error in `sign.sh`/`sign.ps1`). The archive built by `build-windows.sh` on
+   Linux is not Authenticode-signed.
+2. `packaging/check-release.ps1` prints the SHA-256 and the Kaspersky OpenTIP and VirusTotal links of
+   every package; with `VIRUSTOTAL_API_KEY` it reads the VirusTotal report of the hash and fails
+   when an engine calls the file malicious. A hash VirusTotal has not seen is a warning: upload the
+   file once and run the script again.
+3. A false positive is reported to the vendor before publishing (Kaspersky: the false-positive form
+   on the OpenTIP report of the file). An exe with version information, a manifest and a signature
+   (see the `build.rs` resources) is judged far less often by heuristics.
 
 ### First run
 

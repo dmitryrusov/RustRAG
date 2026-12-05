@@ -339,6 +339,15 @@ All notable changes to RustRAG are documented here.
   `RUSTRAG_REQUIRE_RESOURCES=1` (the Windows release build and CI) makes that an
   error. An executable without them is what antivirus heuristics distrust most.
 
+### Release checks
+
+- `packaging/sign-exe.ps1` signs `rustrag.exe` with Authenticode (`signtool`, SHA-256, RFC 3161
+  timestamp) from a PFX file, a base64 secret or a store thumbprint, and verifies the signature;
+  `build-windows.ps1` calls it. Without a certificate the exe stays unsigned;
+  `RUSTRAG_REQUIRE_SIGNING=1` makes that an error.
+- `packaging/check-release.ps1` lists the Kaspersky OpenTIP and VirusTotal links of each package and,
+  with `VIRUSTOTAL_API_KEY`, fails when VirusTotal reports the file as malicious.
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the
@@ -449,7 +458,7 @@ All notable changes to RustRAG are documented here.
   turned into two replacement characters. Lines are cut on bytes and decoded whole, for the
   OpenAI-style SSE streams and the Ollama one.
 
-## 0.65.0
+## 0.65.0 - 2026-12-04
 
 WebUI fixes and an admin page.
 
@@ -474,7 +483,7 @@ WebUI fixes and an admin page.
 - Query defaults (`mode`, `top_k`, `chunk_top_k`, `threshold`) are editable.
   They apply only when a request does not name the field.
 
-## 0.64.1
+## 0.64.1 - 2026-12-04
 
 Deployment fix for the reindex service.
 
@@ -486,7 +495,7 @@ Deployment fix for the reindex service.
 - `deploy/README.md` and `deploy/README.en.md` document the pinned `.deb`
   checksum.
 
-## 0.64.0
+## 0.64.0 - 2026-12-03
 
 Candidate-scoped approximate retrieval: a query no longer costs the corpus.
 
@@ -516,7 +525,7 @@ Candidate-scoped approximate retrieval: a query no longer costs the corpus.
   writing at startup, so it neither loads every vector nor the whole graph into
   memory.
 
-## 0.63.0
+## 0.63.0 - 2026-12-02
 
 PostgreSQL graph backend, pre-chunked bulk ingest and a faster extraction
 pipeline.
@@ -551,7 +560,7 @@ pipeline.
 - USER-bge-m3 (1024 dimensions) is the default embedding model.
 - Updated deployment guide and smoke test for PostgreSQL.
 
-## 0.62.0
+## 0.62.0 - 2026-12-01
 
 The first public RustRAG release.
 
