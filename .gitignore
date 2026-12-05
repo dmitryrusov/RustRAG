@@ -16,3 +16,4 @@ venv/
 *.rpm
 *.log
 /dist/
+/deploy/ldap/.generated/

@@ -538,6 +538,56 @@ query (`GET`, `/query*`, `/api/chat`, `/api/generate`, `/documents/paginated`,
 Without a token every data endpoint stays open, but the server cannot be administered:
 `PUT /settings` and `/admin/users` answer 403.
 
+### Sign-in with LDAP or Active Directory
+
+People can sign in with their directory account instead of a password kept by RustRAG.
+Authentication must be on (a token is set); the directory is configured by environment
+variables, so no secret lands in a settings file. Unset `RUSTRAG_LDAP_URL` turns it off.
+
+| Variable | Purpose |
+|---|---|
+| `RUSTRAG_LDAP_URL` | `ldap://host:389` or `ldaps://host:636`. |
+| `RUSTRAG_LDAP_STARTTLS` | `true` upgrades an `ldap://` connection with StartTLS. |
+| `RUSTRAG_LDAP_TLS_INSECURE` | `true` skips certificate checks (tests only). |
+| `RUSTRAG_LDAP_BIND_DN`, `RUSTRAG_LDAP_BIND_PASSWORD` / `_FILE` | Service account that searches for the user (anonymous search without it). |
+| `RUSTRAG_LDAP_USER_DN_TEMPLATE` | Bind straight as this name with `{username}` replaced, for example `{username}@corp.example`; no service account then. |
+| `RUSTRAG_LDAP_USER_BASE` | Where users are searched (required). |
+| `RUSTRAG_LDAP_USER_FILTER` | Default `(&(objectClass=inetOrgPerson)(uid={username}))`. |
+| `RUSTRAG_LDAP_USERNAME_ATTR` | Attribute that names the account in RustRAG, default `uid`. |
+| `RUSTRAG_LDAP_MEMBER_ATTR` | Attribute of the user listing its groups, default `memberOf`; `none` turns it off. |
+| `RUSTRAG_LDAP_GROUP_BASE`, `RUSTRAG_LDAP_GROUP_FILTER` | Search of groups by member, default filter `(&(objectClass=groupOfNames)(member={dn}))`. |
+| `RUSTRAG_LDAP_ADMIN_GROUPS`, `RUSTRAG_LDAP_VIEWER_GROUPS` | Group DNs separated by `;`. |
+| `RUSTRAG_LDAP_DEFAULT_ROLE` | `viewer` or `none` for a person in neither list. Default: `viewer` when no viewer group is listed, otherwise `none`. |
+| `RUSTRAG_LDAP_TIMEOUT_SECS` | Limit of one sign-in, default 10. |
+
+A sign-in finds the person, then binds as that person with the password typed; the directory
+decides. An empty password is refused before any request (most servers treat it as an
+anonymous, successful bind), and every value put into a search filter is escaped. The role
+comes from the groups at each sign-in; the account appears in the admin list marked `ldap`,
+can be disabled or deleted there, and its password is never stored. A local account is never
+handed to the directory, so the directory cannot take over a name an administrator made.
+A wrong password or no allowed group answers 401; an unreachable directory answers 503. The
+API token keeps working as the master credential.
+
+Certificates of `ldaps://` and StartTLS follow the container's trust store; point
+`SSL_CERT_FILE` to another bundle for a private CA. Active Directory:
+
+```
+RUSTRAG_LDAP_URL=ldaps://dc1.corp.example:636
+RUSTRAG_LDAP_BIND_DN=CN=svc-rustrag,OU=Service,DC=corp,DC=example
+RUSTRAG_LDAP_BIND_PASSWORD_FILE=/run/secrets/ldap-bind
+RUSTRAG_LDAP_USER_BASE=DC=corp,DC=example
+RUSTRAG_LDAP_USER_FILTER=(&(objectCategory=person)(objectClass=user)(sAMAccountName={username}))
+RUSTRAG_LDAP_USERNAME_ATTR=sAMAccountName
+RUSTRAG_LDAP_ADMIN_GROUPS=CN=RustRAG Admins,OU=Groups,DC=corp,DC=example
+RUSTRAG_LDAP_VIEWER_GROUPS=CN=RustRAG Users,OU=Groups,DC=corp,DC=example
+```
+
+Nested groups need `RUSTRAG_LDAP_GROUP_BASE` and the filter
+`(&(objectClass=group)(member:1.2.840.113556.1.4.1941:={dn}))`. The feature is tested against
+OpenLDAP (`deploy/ldap`: plain, StartTLS, `ldaps://`, `memberOf` and group search); it has not
+been run against a real Active Directory.
+
 A browser request that changes something (any method but `GET`, `HEAD`, `OPTIONS`) is refused
 with 403 when its `Origin` is not the server itself (`Host`, or `X-Forwarded-Host` behind a
 proxy). No CORS headers are sent by default; `RUSTRAG_CORS_ORIGINS` lists other origins
@@ -994,6 +1044,7 @@ printed in reports or `Debug` output.
 | `RUSTRAG_API_TOKEN` | Shared bearer token. |
 | `RUSTRAG_API_TOKEN_FILE` | File whose first non-empty line is the token (used when `RUSTRAG_API_TOKEN` is empty). |
 | `RUSTRAG_CORS_ORIGINS` | Other browser origins allowed to call the API, comma-separated; `*` allows any. |
+| `RUSTRAG_LDAP_*` | Sign-in with LDAP or Active Directory; see [Authentication](#authentication). |
 | `RUSTRAG_WORKSPACE` | Default workspace name for the compatibility layer. |
 | `RUSTRAG_EXTERNAL_IMAGES` | Allow fetching external images during parsing. |
 

@@ -52,6 +52,18 @@ impl Role {
     }
 }
 
+/// Where the password of an account is checked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    /// The hash in the user list.
+    #[default]
+    Local,
+    /// The LDAP or Active Directory server; the list keeps only the name, the
+    /// role of the last sign-in and the disabled flag.
+    Ldap,
+}
+
 /// One stored user.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct User {
@@ -68,6 +80,9 @@ pub struct User {
     /// Creation time, Unix seconds.
     #[serde(default)]
     pub created_at: u64,
+    /// Where the password is checked.
+    #[serde(default)]
+    pub source: Source,
 }
 
 /// A user as the admin page sees it (no hash).
@@ -81,6 +96,8 @@ pub struct UserView {
     pub disabled: bool,
     /// Creation time.
     pub created_at: u64,
+    /// Where the password is checked.
+    pub source: Source,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -138,6 +155,7 @@ impl UserStore {
                 role: user.role,
                 disabled: user.disabled,
                 created_at: user.created_at,
+                source: user.source,
             })
             .collect();
         views.sort_by(|left, right| left.username.cmp(&right.username));
@@ -170,9 +188,49 @@ impl UserStore {
                 role,
                 disabled: false,
                 created_at: now(),
+                source: Source::Local,
             });
             Ok(())
         })
+    }
+
+    /// Where an account's password is checked and whether it is disabled;
+    /// `None` for a name the list does not know.
+    pub fn lookup(&self, username: &str) -> Option<(Source, bool)> {
+        self.users
+            .iter()
+            .find(|user| user.username == username)
+            .map(|user| (user.source, user.disabled))
+    }
+
+    /// Record a person the directory accepted: add the account on the first
+    /// sign-in and keep its role as the groups give it now.
+    ///
+    /// Returns `Ok(false)` without changing anything when the name belongs to a
+    /// local account or the account is disabled; an administrator's decision
+    /// outlasts the directory's answer.
+    pub fn upsert_directory_user(&mut self, username: &str, role: Role) -> Result<bool> {
+        validate_username(username)?;
+        self.mutate(
+            |users| match users.iter_mut().find(|user| user.username == username) {
+                Some(user) if user.source != Source::Ldap || user.disabled => Ok(false),
+                Some(user) => {
+                    user.role = role;
+                    Ok(true)
+                }
+                None => {
+                    users.push(User {
+                        username: username.to_string(),
+                        password: String::new(),
+                        role,
+                        disabled: false,
+                        created_at: now(),
+                        source: Source::Ldap,
+                    });
+                    Ok(true)
+                }
+            },
+        )
     }
 
     /// Remove a user and persist.
@@ -201,6 +259,11 @@ impl UserStore {
             let Some(user) = users.iter_mut().find(|user| user.username == username) else {
                 return Ok(false);
             };
+            if user.source == Source::Ldap {
+                return Err(Error::Message(
+                    "the password of a directory account is changed in the directory".into(),
+                ));
+            }
             user.password = hash;
             Ok(true)
         })

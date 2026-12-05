@@ -4,6 +4,24 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Sign-in
+
+- People can sign in with an LDAP or Active Directory account (`RUSTRAG_LDAP_*`, see
+  the README). The server finds the person, binds as that person with the typed
+  password, and takes the role from the groups (`RUSTRAG_LDAP_ADMIN_GROUPS`,
+  `RUSTRAG_LDAP_VIEWER_GROUPS`; `memberOf` and a group search). The account appears
+  on the admin page marked `ldap` and can be disabled or deleted there; its
+  password is never stored, and the admin page does not change it. A local account
+  is never handed to the directory. An empty password is refused before any
+  request, every filter value is escaped, a wrong password answers 401 and an
+  unreachable directory 503. `ldap://`, StartTLS and `ldaps://` are supported;
+  `/auth-status` reports `ldap_enabled`.
+- `deploy/ldap` and the `ldap` compose profile start a test OpenLDAP with the
+  `memberOf` overlay, a read-only service account and a CA of its own, plus a
+  second RustRAG signed in through it. `init.ps1` makes random passwords; none is
+  in git. The compose `rustrag` service passes the `RUSTRAG_LDAP_*` variables
+  through (empty URL: off).
+
 ### Web page
 
 - Both pages show the RustRAG logo instead of the bolt of the project this one

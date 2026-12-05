@@ -267,6 +267,27 @@ gateway, which then sends the token. Without a token `/settings` and
 `/admin/users` answer 403. A browser page of another origin can call the API only
 when it is listed in `RUSTRAG_CORS_ORIGINS`.
 
+## LDAP / Active Directory sign-in (test directory)
+
+The `ldap` profile starts an OpenLDAP server and a second RustRAG that signs in through it.
+Nothing is written to git: `init.ps1` makes random passwords, a CA and a server certificate
+in `deploy/ldap/.generated/`.
+
+```powershell
+powershell -File deploy\ldap\init.ps1
+docker compose -f deploy/compose.yml --profile ldap up -d --build openldap rustrag-ldap
+```
+
+The sign-in page is <http://127.0.0.1:18088/>, the directory is `ldap://127.0.0.1:18389`
+(`ldaps` on 18636, base `dc=rustrag,dc=test`). Accounts (passwords are the files of the
+same names in `.generated/`): `alice` in `rustrag-admins` (admin), `bob` and `Dave.Smith` in
+`rustrag-readers` (viewers), `carol` in no group (refused). The service account is
+`cn=rustrag-bind,dc=rustrag,dc=test`. Groups are read both from `memberOf` and by a search.
+Settings are the `RUSTRAG_LDAP_*` variables described in the main README. To use a directory
+with the production `rustrag` service, set them in the environment of `docker compose`
+(the service passes them through; an empty `RUSTRAG_LDAP_URL` keeps it off) together with
+`RUSTRAG_API_TOKEN_FILE`.
+
 ## Maintenance
 
 ```powershell

@@ -48,6 +48,7 @@ mod compat;
 mod error;
 mod fileio;
 mod jobs;
+mod ldap;
 mod limiter;
 mod readonly;
 mod settings;
@@ -57,6 +58,7 @@ mod webui;
 use cache::{AnnCache, Freshness, SnapshotCache, VisibleCache, WorkspaceHandle, FRESHNESS_TTL};
 pub(crate) use error::ApiError;
 pub(crate) use jobs::PipelineSnapshot;
+pub use ldap::{LdapConfig, LdapFailure, LdapUser};
 
 /// Read the optional server token from `RUSTRAG_API_TOKEN` or
 /// `RUSTRAG_API_TOKEN_FILE` (first non-empty line).
@@ -69,6 +71,15 @@ pub(crate) use jobs::PipelineSnapshot;
 /// An unreadable token file or a file without a non-empty line.
 pub fn token_from_env() -> crate::Result<Option<String>> {
     auth::token_from_env()
+}
+
+/// Read the optional LDAP sign-in settings from `RUSTRAG_LDAP_*`.
+///
+/// # Errors
+///
+/// A value the server cannot use; see [`LdapConfig::from_env`].
+pub fn ldap_from_env() -> crate::Result<Option<LdapConfig>> {
+    LdapConfig::from_env()
 }
 
 /// Shared server state.
@@ -120,6 +131,8 @@ pub struct AppState {
     pub(crate) vlm: Option<Arc<crate::vlm::VisionClient>>,
     /// Optional bearer token guarding the data endpoints.
     pub(crate) auth: Option<Arc<auth::AuthConfig>>,
+    /// Optional LDAP / Active Directory sign-in.
+    pub(crate) ldap: Option<Arc<ldap::LdapConfig>>,
     /// Browser origins allowed besides the server's own.
     pub(crate) origins: Arc<[String]>,
     /// Workspaces whose interrupted statuses were already repaired.
@@ -191,6 +204,7 @@ impl AppState {
             embedder: None,
             vlm: None,
             auth: None,
+            ldap: None,
             origins: auth::origins_from_env().into(),
             recovered: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
             handles: Arc::new(RwLock::new(HashMap::new())),
@@ -220,6 +234,22 @@ impl AppState {
             }
             None => Ok(self),
         }
+    }
+
+    /// Let people sign in with their LDAP or Active Directory account.
+    ///
+    /// The directory is only asked while authentication is on (a token is set):
+    /// without it every request is open and there is nothing to sign in to.
+    /// See [`LdapConfig::from_env`] for the settings.
+    pub fn with_ldap(mut self, config: Option<LdapConfig>) -> Self {
+        if config.is_some() && self.auth.is_none() {
+            eprintln!(
+                "rustrag: LDAP is configured but authentication is off; \
+                 set RUSTRAG_API_TOKEN or RUSTRAG_API_TOKEN_FILE to use it"
+            );
+        }
+        self.ldap = config.map(Arc::new);
+        self
     }
 
     fn with_auth_config(mut self, config: auth::AuthConfig) -> Self {

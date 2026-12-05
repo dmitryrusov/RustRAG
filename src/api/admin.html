@@ -165,7 +165,7 @@
         <h2>Пользователи</h2>
         <table>
           <thead>
-            <tr><th>Логин</th><th>Роль</th><th>Статус</th><th></th></tr>
+            <tr><th>Логин</th><th>Роль</th><th>Источник</th><th>Статус</th><th></th></tr>
           </thead>
           <tbody id="users"></tbody>
         </table>
@@ -231,6 +231,7 @@
     var rows = [
       ["Версия", server.version],
       ["Авторизация", server.auth_configured ? "включена" : "выключена (открытый сервер)"],
+      ["Вход через LDAP/AD", server.ldap_enabled ? "включён: " + (server.ldap_url || "") : "не настроен"],
       ["Пользователей", String(server.users)],
       ["Воркспейсов", String(server.workspaces)],
       ["Файл настроек", server.settings_path || "—"]
@@ -254,12 +255,13 @@
   function renderUsers(users) {
     var body = el("users");
     if (!users.length) {
-      body.innerHTML = "<tr><td colspan='4' class='muted'>Пользователей пока нет. " +
+      body.innerHTML = "<tr><td colspan='5' class='muted'>Пользователей пока нет. " +
         "Пока их нет, доступ по API-токену работает как раньше.</td></tr>";
       return;
     }
     body.innerHTML = users.map(function (user) {
       return "<tr><td>" + esc(user.username) + "</td><td>" + esc(user.role) + "</td><td>" +
+        (user.source === "ldap" ? "LDAP / AD" : "локальный") + "</td><td>" +
         (user.disabled ? "выключен" : "активен") + "</td><td>" +
         "<button class='link' data-toggle='" + esc(user.username) + "' data-disabled='" +
         (user.disabled ? "0" : "1") + "'>" + (user.disabled ? "включить" : "выключить") +

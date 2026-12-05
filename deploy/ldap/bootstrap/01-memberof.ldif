@@ -1,0 +1,10 @@
+# Group membership as an attribute of the user (`memberOf`), the way Active
+# Directory reports it. The image already loads the module; the overlay is
+# switched on before the data, so the groups added later are reflected on
+# their members.
+dn: olcOverlay=memberof,olcDatabase={1}mdb,cn=config
+changetype: add
+objectClass: olcOverlayConfig
+objectClass: olcMemberOf
+olcOverlay: memberof
+olcMemberOfRefint: TRUE

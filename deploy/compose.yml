@@ -172,6 +172,16 @@ services:
       RUSTRAG_API_TOKEN_FILE: ${RUSTRAG_API_TOKEN_FILE:-}
       # Другие origin браузера, которым разрешены запросы (через запятую).
       RUSTRAG_CORS_ORIGINS: ${RUSTRAG_CORS_ORIGINS:-}
+      # Вход через LDAP / Active Directory (нужен токен выше). Пустой URL — выключено.
+      # Остальные параметры RUSTRAG_LDAP_* — в deploy/README.md.
+      RUSTRAG_LDAP_URL: ${RUSTRAG_LDAP_URL:-}
+      RUSTRAG_LDAP_BIND_DN: ${RUSTRAG_LDAP_BIND_DN:-}
+      RUSTRAG_LDAP_BIND_PASSWORD_FILE: ${RUSTRAG_LDAP_BIND_PASSWORD_FILE:-}
+      RUSTRAG_LDAP_USER_BASE: ${RUSTRAG_LDAP_USER_BASE:-}
+      RUSTRAG_LDAP_USER_FILTER: ${RUSTRAG_LDAP_USER_FILTER:-}
+      RUSTRAG_LDAP_USERNAME_ATTR: ${RUSTRAG_LDAP_USERNAME_ATTR:-}
+      RUSTRAG_LDAP_ADMIN_GROUPS: ${RUSTRAG_LDAP_ADMIN_GROUPS:-}
+      RUSTRAG_LDAP_VIEWER_GROUPS: ${RUSTRAG_LDAP_VIEWER_GROUPS:-}
       # Чистый воркспейс под новый индекс полного корпуса. Создаётся
       # entrypoint'ом при первом старте с Qdrant и PostgreSQL.
       RUSTRAG_DEFAULT_WORKSPACE: ${RUSTRAG_WORKSPACE:-gost}
@@ -351,6 +361,77 @@ services:
     networks:
       - default
 
+  # Тестовый каталог LDAP и сервер, который входит через него (профиль `ldap`).
+  # Перед запуском: powershell -File deploy\ldap\init.ps1 (случайные пароли в
+  # deploy/ldap/.generated/, не в git), затем
+  #   docker compose -f deploy/compose.yml --profile ldap up -d --build openldap rustrag-ldap
+  # Страница входа: http://127.0.0.1:18088/ ; каталог: ldap://127.0.0.1:18389.
+  openldap:
+    profiles: ["ldap"]
+    image: osixia/openldap:1.5.0
+    container_name: rustrag-openldap
+    hostname: openldap.rustrag.test
+    restart: unless-stopped
+    command: ["--copy-service"]
+    environment:
+      LDAP_ORGANISATION: "RustRAG test"
+      LDAP_DOMAIN: rustrag.test
+      LDAP_TLS_VERIFY_CLIENT: never
+      # Учётная запись только для чтения: ею RustRAG ищет пользователей.
+      LDAP_READONLY_USER: "true"
+      LDAP_READONLY_USER_USERNAME: rustrag-bind
+    env_file:
+      - path: ldap/.generated/openldap.env
+        required: false
+    volumes:
+      # Без :ro — скрипт образа правит файлы на месте (sed -i), на read-only падает.
+      - ./ldap/.generated/bootstrap:/container/service/slapd/assets/config/bootstrap/ldif/custom
+      - ldap-data:/var/lib/ldap
+      - ldap-config:/etc/ldap/slapd.d
+      # CA и сертификат сервера из init.ps1 (CN openldap.rustrag.test).
+      - ./ldap/.generated/certs:/container/service/slapd/assets/certs
+    ports:
+      - "127.0.0.1:18389:389"
+      - "127.0.0.1:18636:636"
+    networks:
+      default:
+        aliases:
+          - openldap.rustrag.test
+
+  rustrag-ldap:
+    profiles: ["ldap"]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.reindex
+      args:
+        PROFILE: ${RUSTRAG_PROFILE:-release}
+    image: rustrag:source
+    container_name: rustrag-ldap
+    restart: unless-stopped
+    stop_grace_period: 45s
+    depends_on:
+      - openldap
+    ports:
+      - "127.0.0.1:18088:8080"
+    environment:
+      RUSTRAG_DATA_DIR: /data/workspaces
+      RUSTRAG_DEFAULT_WORKSPACE: demo
+      RUSTRAG_API_TOKEN_FILE: /run/secrets/api-token
+      RUSTRAG_LDAP_URL: ldap://openldap:389
+      RUSTRAG_LDAP_BIND_DN: cn=rustrag-bind,dc=rustrag,dc=test
+      RUSTRAG_LDAP_BIND_PASSWORD_FILE: /run/secrets/bind
+      RUSTRAG_LDAP_USER_BASE: ou=people,dc=rustrag,dc=test
+      RUSTRAG_LDAP_ADMIN_GROUPS: cn=rustrag-admins,ou=groups,dc=rustrag,dc=test
+      RUSTRAG_LDAP_VIEWER_GROUPS: cn=rustrag-readers,ou=groups,dc=rustrag,dc=test
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - rustrag-ldap-data:/data/workspaces
+      - ./ldap/.generated/api-token:/run/secrets/api-token:ro
+      - ./ldap/.generated/bind:/run/secrets/bind:ro
+    networks:
+      - default
+
 volumes:
   rustrag-workspaces:
     external: true
@@ -363,3 +444,6 @@ volumes:
   models-user:
     external: true
     name: rustrag-user
+  ldap-data:
+  ldap-config:
+  rustrag-ldap-data:

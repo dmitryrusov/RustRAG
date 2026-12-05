@@ -43,7 +43,8 @@ use serde_json::{json, Value};
 use sha2::Sha256;
 
 use super::{ApiError, AppState};
-use crate::api::users::Role;
+use crate::api::ldap::LdapFailure;
+use crate::api::users::{Role, Source};
 use crate::error::Error;
 
 /// Environment variable holding the server token.
@@ -385,6 +386,7 @@ pub(super) fn status_body(state: &AppState) -> Value {
         "access_token": if enabled { Value::Null } else { json!(super::compat::guest_token()) },
         "token_type": "bearer",
         "auth_mode": if enabled { "enabled" } else { "disabled" },
+        "ldap_enabled": state.ldap.is_some(),
         "core_version": crate::version(),
         "api_version": crate::version(),
         "webui_title": "RustRAG",
@@ -519,13 +521,39 @@ pub(super) fn is_admin(state: &AppState, headers: &HeaderMap) -> bool {
 /// Password hashes computed at the same time by logins.
 static HASH_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
+/// Directory sign-ins running at the same time.
+static DIRECTORY_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+
 /// Log in a named user. `None` when the name or password does not match.
+///
+/// A local account is checked against its hash. A name the list does not know,
+/// or one that came from the directory, is checked there when LDAP is set up.
+/// A local account is never handed to the directory, so the directory cannot
+/// take over a name an administrator made.
 pub(super) async fn login_user(
     state: &AppState,
     username: &str,
     password: &str,
 ) -> Option<Response> {
     let auth = state.auth.as_deref()?;
+    let known = state.users.read().ok()?.lookup(username);
+    match (known, state.ldap.as_deref()) {
+        (Some((Source::Local, _)), _) | (None, None) => {
+            local_login(state, auth, username, password).await
+        }
+        (Some((Source::Ldap, true)), _) | (Some((Source::Ldap, false)), None) => None,
+        (Some((Source::Ldap, false)) | None, Some(ldap)) => {
+            directory_login(state, auth, ldap, username, password).await
+        }
+    }
+}
+
+async fn local_login(
+    state: &AppState,
+    auth: &AuthConfig,
+    username: &str,
+    password: &str,
+) -> Option<Response> {
     let (role, hash) = {
         let users = state.users.read().ok()?;
         users.login_material(username)
@@ -539,6 +567,46 @@ pub(super) async fn login_user(
             .await
             .ok()?;
     let role = role.filter(|_| verified)?;
+    Some(session_response(auth, username, role))
+}
+
+async fn directory_login(
+    state: &AppState,
+    auth: &AuthConfig,
+    ldap: &crate::api::ldap::LdapConfig,
+    username: &str,
+    password: &str,
+) -> Option<Response> {
+    let _slot = DIRECTORY_SLOTS.acquire().await.ok()?;
+    match ldap.authenticate(username, password).await {
+        Ok(user) => {
+            let allowed = state
+                .users
+                .write()
+                .ok()?
+                .upsert_directory_user(&user.username, user.role)
+                .unwrap_or(false);
+            allowed.then(|| session_response(auth, &user.username, user.role))
+        }
+        Err(LdapFailure::Rejected) => None,
+        Err(LdapFailure::Unavailable(reason)) => {
+            eprintln!("rustrag: LDAP sign-in failed: {reason}");
+            Some(
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "detail": "The directory is not available; try again later",
+                        "status": "error"
+                    })),
+                )
+                    .into_response(),
+            )
+        }
+    }
+}
+
+/// The answer to a successful sign-in: a JWT in the body and in the cookie.
+fn session_response(auth: &AuthConfig, username: &str, role: Role) -> Response {
     let now = unix_now();
     let token = auth.issue_for(username, role, now);
     let cookie =
@@ -558,7 +626,7 @@ pub(super) async fn login_user(
     if let Ok(value) = header::HeaderValue::from_str(&cookie) {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
-    Some(response)
+    response
 }
 
 /// Issue a JWT for a valid password/API key, or return the guest token when

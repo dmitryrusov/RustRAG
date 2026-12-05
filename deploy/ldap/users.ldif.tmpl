@@ -1,0 +1,56 @@
+# Test directory for the RustRAG sign-in. The passwords are placeholders that
+# init.ps1 replaces with random ones; nothing here is a real account.
+dn: ou=people,dc=rustrag,dc=test
+objectClass: organizationalUnit
+ou: people
+
+dn: ou=groups,dc=rustrag,dc=test
+objectClass: organizationalUnit
+ou: groups
+
+# Admin: member of rustrag-admins.
+dn: uid=alice,ou=people,dc=rustrag,dc=test
+objectClass: inetOrgPerson
+uid: alice
+cn: Alice Admin
+sn: Admin
+mail: alice@rustrag.test
+userPassword: @@ALICE_PASSWORD@@
+
+# Viewer: member of rustrag-readers.
+dn: uid=bob,ou=people,dc=rustrag,dc=test
+objectClass: inetOrgPerson
+uid: bob
+cn: Bob Reader
+sn: Reader
+mail: bob@rustrag.test
+userPassword: @@BOB_PASSWORD@@
+
+# Knows the directory, belongs to no group: refused.
+dn: uid=carol,ou=people,dc=rustrag,dc=test
+objectClass: inetOrgPerson
+uid: carol
+cn: Carol Outsider
+sn: Outsider
+mail: carol@rustrag.test
+userPassword: @@CAROL_PASSWORD@@
+
+# Viewer whose name has capitals and a dot: the account is kept in lowercase.
+dn: uid=Dave.Smith,ou=people,dc=rustrag,dc=test
+objectClass: inetOrgPerson
+uid: Dave.Smith
+cn: Dave Smith
+sn: Smith
+mail: dave@rustrag.test
+userPassword: @@DAVE_PASSWORD@@
+
+dn: cn=rustrag-admins,ou=groups,dc=rustrag,dc=test
+objectClass: groupOfNames
+cn: rustrag-admins
+member: uid=alice,ou=people,dc=rustrag,dc=test
+
+dn: cn=rustrag-readers,ou=groups,dc=rustrag,dc=test
+objectClass: groupOfNames
+cn: rustrag-readers
+member: uid=bob,ou=people,dc=rustrag,dc=test
+member: uid=Dave.Smith,ou=people,dc=rustrag,dc=test

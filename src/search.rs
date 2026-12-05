@@ -749,7 +749,8 @@ pub(crate) fn cmd_serve(args: ServeArgs) -> Result<()> {
         .with_admin(&data_dir)
         .with_llm_concurrency(args.llm_concurrency)
         .with_gleaning(args.llm_gleaning)
-        .with_api_token(rustrag::api::token_from_env()?)?;
+        .with_api_token(rustrag::api::token_from_env()?)?
+        .with_ldap(rustrag::api::ldap_from_env()?);
     if let Some(name) = default_workspace {
         state = state.with_default_workspace(name);
     }

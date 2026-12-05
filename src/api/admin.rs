@@ -215,6 +215,7 @@ fn server_info(state: &AppState, admin: bool) -> Value {
     let mut info = json!({
         "version": crate::version(),
         "auth_configured": auth,
+        "ldap_enabled": state.ldap.is_some(),
         "workspaces": state.registry.list().map(|list| list.len()).unwrap_or(0),
     });
     if admin {
@@ -223,6 +224,7 @@ fn server_info(state: &AppState, admin: bool) -> Value {
             .read()
             .map(|store| store.list().len())
             .unwrap_or(0));
+        info["ldap_url"] = json!(state.ldap.as_ref().map(|ldap| ldap.url().to_string()));
         info["settings_path"] = json!(state
             .settings
             .read()
