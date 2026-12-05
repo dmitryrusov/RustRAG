@@ -52,6 +52,127 @@ impl Role {
     }
 }
 
+/// What a request does to a workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Add documents, chunks or entities, or create the workspace.
+    Create,
+    /// Query, list and read.
+    Read,
+    /// Change what is there: edit, merge, reprocess, save.
+    Update,
+    /// Remove documents or graph elements.
+    Delete,
+}
+
+impl Action {
+    /// Name used in messages.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Read => "read",
+            Self::Update => "update",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+/// One workspace rule of an account: what it may do there.
+///
+/// `workspace` is a name, a prefix ending in `*` (`gost*`) or `*` for every
+/// workspace. The most specific rule applies, so `*` with read access and a
+/// rule without any flag for `secret` hides `secret`. An account without rules
+/// keeps the access its role gives; the rules of an admin are not consulted.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Grant {
+    /// Workspace name, prefix with `*`, or `*`.
+    pub workspace: String,
+    /// May create (add documents, create the workspace).
+    #[serde(default)]
+    pub create: bool,
+    /// May read and query.
+    #[serde(default)]
+    pub read: bool,
+    /// May update.
+    #[serde(default)]
+    pub update: bool,
+    /// May delete.
+    #[serde(default)]
+    pub delete: bool,
+}
+
+impl Grant {
+    /// Whether the rule allows `action`.
+    pub fn allows(&self, action: Action) -> bool {
+        match action {
+            Action::Create => self.create,
+            Action::Read => self.read,
+            Action::Update => self.update,
+            Action::Delete => self.delete,
+        }
+    }
+
+    /// How well the rule fits `name`: none, a prefix of that length, or exact.
+    fn fit(&self, name: &str) -> Option<usize> {
+        if self.workspace == name {
+            return Some(usize::MAX);
+        }
+        let prefix = self.workspace.strip_suffix('*')?;
+        name.starts_with(prefix).then_some(prefix.len())
+    }
+}
+
+/// The rule that applies to `name`: the exact one, else the longest prefix.
+pub fn best_grant<'a>(grants: &'a [Grant], name: &str) -> Option<&'a Grant> {
+    grants
+        .iter()
+        .filter_map(|grant| grant.fit(name).map(|fit| (fit, grant)))
+        .max_by_key(|(fit, _)| *fit)
+        .map(|(_, grant)| grant)
+}
+
+/// Most rules one account may carry.
+const MAX_GRANTS: usize = 200;
+
+/// Check the rules an administrator sends: well-formed patterns, no repeats.
+pub fn validate_grants(grants: Vec<Grant>) -> Result<Vec<Grant>> {
+    if grants.len() > MAX_GRANTS {
+        return Err(Error::Message(format!(
+            "an account may have at most {MAX_GRANTS} workspace rules"
+        )));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(grants.len());
+    for mut grant in grants {
+        grant.workspace = grant.workspace.trim().to_string();
+        let name = grant
+            .workspace
+            .strip_suffix('*')
+            .unwrap_or(&grant.workspace);
+        let valid = grant.workspace == "*"
+            || (!grant.workspace.is_empty()
+                && grant.workspace.len() <= 64
+                && !name.contains('*')
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-'));
+        if !valid {
+            return Err(Error::Message(format!(
+                "workspace rule {:?}: use a workspace name, a prefix ending in * or *",
+                grant.workspace
+            )));
+        }
+        if !seen.insert(grant.workspace.clone()) {
+            return Err(Error::Message(format!(
+                "workspace {:?} has two rules",
+                grant.workspace
+            )));
+        }
+        out.push(grant);
+    }
+    Ok(out)
+}
+
 /// Where the password of an account is checked.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -83,6 +204,9 @@ pub struct User {
     /// Where the password is checked.
     #[serde(default)]
     pub source: Source,
+    /// Workspace rules; empty keeps the access of the role.
+    #[serde(default)]
+    pub access: Vec<Grant>,
 }
 
 /// A user as the admin page sees it (no hash).
@@ -98,6 +222,8 @@ pub struct UserView {
     pub created_at: u64,
     /// Where the password is checked.
     pub source: Source,
+    /// Workspace rules.
+    pub access: Vec<Grant>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -156,6 +282,7 @@ impl UserStore {
                 disabled: user.disabled,
                 created_at: user.created_at,
                 source: user.source,
+                access: user.access.clone(),
             })
             .collect();
         views.sort_by(|left, right| left.username.cmp(&right.username));
@@ -172,11 +299,17 @@ impl UserStore {
     #[cfg(test)]
     pub fn create(&mut self, username: &str, password: &str, role: Role) -> Result<()> {
         validate_password(password)?;
-        self.create_hashed(username, hash_password(password)?, role)
+        self.create_hashed(username, hash_password(password)?, role, Vec::new())
     }
 
     /// Create a user from a hash made by [`hash_new_password`] and persist.
-    pub fn create_hashed(&mut self, username: &str, hash: String, role: Role) -> Result<()> {
+    pub fn create_hashed(
+        &mut self,
+        username: &str,
+        hash: String,
+        role: Role,
+        access: Vec<Grant>,
+    ) -> Result<()> {
         validate_username(username)?;
         self.mutate(|users| {
             if users.iter().any(|user| user.username == username) {
@@ -189,6 +322,7 @@ impl UserStore {
                 disabled: false,
                 created_at: now(),
                 source: Source::Local,
+                access,
             });
             Ok(())
         })
@@ -226,6 +360,7 @@ impl UserStore {
                         disabled: false,
                         created_at: now(),
                         source: Source::Ldap,
+                        access: Vec::new(),
                     });
                     Ok(true)
                 }
@@ -291,12 +426,23 @@ impl UserStore {
         }
     }
 
-    /// Role of an enabled user, without a password.
-    pub fn role_of(&self, username: &str) -> Option<Role> {
+    /// Replace the workspace rules of a user and persist.
+    pub fn set_access(&mut self, username: &str, access: Vec<Grant>) -> Result<bool> {
+        self.mutate(|users| {
+            let Some(user) = users.iter_mut().find(|user| user.username == username) else {
+                return Ok(false);
+            };
+            user.access = access;
+            Ok(true)
+        })
+    }
+
+    /// Role and workspace rules of an enabled user, for one request.
+    pub fn session_of(&self, username: &str) -> Option<(Role, Vec<Grant>)> {
         self.users
             .iter()
             .find(|user| user.username == username && !user.disabled)
-            .map(|user| user.role)
+            .map(|user| (user.role, user.access.clone()))
     }
 
     /// Apply `change` to the list as it is on disk and write the result.
@@ -559,5 +705,100 @@ mod tests {
         let names: Vec<String> = store.list().into_iter().map(|user| user.username).collect();
         assert_eq!(names, ["carol"]);
         let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    fn grant(workspace: &str, flags: &str) -> Grant {
+        Grant {
+            workspace: workspace.into(),
+            create: flags.contains('c'),
+            read: flags.contains('r'),
+            update: flags.contains('u'),
+            delete: flags.contains('d'),
+        }
+    }
+
+    #[test]
+    fn the_most_specific_rule_wins() {
+        let rules = vec![
+            grant("*", "r"),
+            grant("gost*", "rc"),
+            grant("gost_g0*", "rcu"),
+            grant("gost_g001", "rcud"),
+        ];
+        let pick = |name: &str| best_grant(&rules, name).map(|g| g.workspace.as_str());
+        assert_eq!(pick("gost_g001"), Some("gost_g001"));
+        assert_eq!(pick("gost_g002"), Some("gost_g0*"));
+        assert_eq!(pick("gost_x"), Some("gost*"));
+        assert_eq!(pick("other"), Some("*"));
+        assert_eq!(best_grant(&rules[1..2], "other"), None);
+        assert_eq!(best_grant(&[], "x"), None);
+    }
+
+    #[test]
+    fn rules_are_checked_before_they_are_stored() {
+        let ok = validate_grants(vec![
+            grant("*", "r"),
+            grant(" gost* ", "rc"),
+            grant("a_b-1", ""),
+        ]);
+        assert_eq!(ok.unwrap()[1].workspace, "gost*");
+        for bad in ["", "a b", "**", "g*s", "../x", "a/b", &"x".repeat(65)] {
+            assert!(validate_grants(vec![grant(bad, "r")]).is_err(), "{bad:?}");
+        }
+        assert!(validate_grants(vec![grant("gost", "r"), grant("gost", "c")]).is_err());
+        let many: Vec<Grant> = (0..201).map(|i| grant(&format!("w{i}"), "r")).collect();
+        assert!(validate_grants(many).is_err());
+    }
+
+    #[test]
+    fn rules_are_kept_with_the_account() {
+        let path = std::env::temp_dir().join(format!("rustrag-access-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = UserStore::load(&path);
+        store
+            .create_hashed(
+                "editor",
+                hash_password("secret123").unwrap(),
+                Role::Viewer,
+                vec![grant("notes", "rcud")],
+            )
+            .unwrap();
+        assert_eq!(
+            store.session_of("editor").unwrap().1,
+            vec![grant("notes", "rcud")]
+        );
+        assert!(store.set_access("editor", vec![grant("*", "r")]).unwrap());
+        assert!(!store.set_access("nobody", Vec::new()).unwrap());
+        // Another process sees the same rules.
+        let reloaded = UserStore::load(&path);
+        assert_eq!(
+            reloaded.session_of("editor").unwrap().1,
+            vec![grant("*", "r")]
+        );
+        assert_eq!(reloaded.list()[0].access, vec![grant("*", "r")]);
+        // A disabled account has no session at all.
+        store.set_disabled("editor", true).unwrap();
+        assert!(store.session_of("editor").is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_directory_sign_in_keeps_the_rules_an_administrator_set() {
+        let path =
+            std::env::temp_dir().join(format!("rustrag-access-ldap-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = UserStore::load(&path);
+        assert!(store.upsert_directory_user("dana", Role::Viewer).unwrap());
+        store.set_access("dana", vec![grant("gost*", "r")]).unwrap();
+        assert!(store.upsert_directory_user("dana", Role::Admin).unwrap());
+        let (role, access) = store.session_of("dana").unwrap();
+        assert_eq!(role, Role::Admin);
+        assert_eq!(access, vec![grant("gost*", "r")]);
+        let _ = std::fs::remove_file(&path);
     }
 }

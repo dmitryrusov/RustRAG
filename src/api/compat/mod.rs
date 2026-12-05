@@ -66,6 +66,16 @@ pub(super) async fn workspace_header(request: axum::extract::Request, next: Next
     response
 }
 
+/// The workspace a request names in `RUSTRAG-WORKSPACE`, sanitized.
+pub(super) fn requested_workspace(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(WORKSPACE_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(sanitize_workspace)
+}
+
 /// Keep only the characters `validate_name` accepts.
 fn sanitize_workspace(value: &str) -> String {
     let mut name: String = value
@@ -313,7 +323,8 @@ async fn auth_verify(State(state): State<AppState>, headers: HeaderMap) -> Respo
             "status": "ok",
             "auth_mode": "enabled",
             "username": principal.username,
-            "role": principal.role.as_str()
+            "role": principal.role.as_str(),
+            "access": principal.access
         }))
         .into_response(),
         None => ApiError::unauthorized("Not authenticated").into_response(),

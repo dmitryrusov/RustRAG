@@ -538,6 +538,42 @@ query (`GET`, `/query*`, `/api/chat`, `/api/generate`, `/documents/paginated`,
 Without a token every data endpoint stays open, but the server cannot be administered:
 `PUT /settings` and `/admin/users` answer 403.
 
+### Workspace rules for accounts
+
+By default an account has the access of its role: an admin does everything, a viewer reads and
+queries every workspace. On the admin page (Users, **права**) or through
+`PATCH /admin/users/{name}` with `{"access": [...]}` an account can be given rules per
+workspace, each with four flags: **create**, **read**, **update**, **delete**.
+
+```json
+{"access": [
+  {"workspace": "gost*",  "read": true},
+  {"workspace": "notes",  "create": true, "read": true, "update": true, "delete": true},
+  {"workspace": "secret"}
+]}
+```
+
+- `workspace` is a name, a prefix ending in `*`, or `*`. The most specific rule applies (the
+  exact name, then the longest prefix, then `*`); a rule without flags hides a workspace
+  that `*` would open. Names are checked and a name may have only one rule.
+- An account with rules may do only what they allow; one without rules keeps its role. The
+  rules of an admin are not consulted. They are read from the user list on every request, so
+  a change applies at once, to sessions already open. They belong to the account, so a
+  directory account keeps them across sign-ins.
+- What counts as which action: **read** is every `GET`, a query (`/query*`,
+  `/workspaces/{name}/query`, `/api/chat`, `/api/generate`) and the document list;
+  **create** is adding documents or chunks (`/documents/text|texts|upload|scan`,
+  `/workspaces/{name}/index|chunks|records`), creating graph entities or relations and
+  creating the workspace (`POST /workspaces/{name}`); **update** is editing or merging
+  graph elements, reprocessing, cancelling the pipeline and saving or closing a workspace;
+  **delete** is `DELETE /documents`, `/documents/delete_document` and deleting graph
+  entities or relations.
+- The compatibility endpoints work on the workspace named in `RUSTRAG-WORKSPACE`, else the
+  default one; the scoped API (`/workspaces/{name}/...`) works on the name in the path.
+  `GET /workspaces` lists only the workspaces the account may read.
+- Settings and user management stay admin-only, and a request the rules do not describe is
+  refused (403) for an account that has rules.
+
 ### Sign-in with LDAP or Active Directory
 
 People can sign in with their directory account instead of a password kept by RustRAG.

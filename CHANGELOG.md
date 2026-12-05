@@ -4,6 +4,17 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Workspace rules
+
+- An account can carry rules per workspace with the flags create, read, update and
+  delete (`access` on `/admin/users`, the **права** editor on the admin page): a name,
+  a prefix ending in `*` or `*`, the most specific rule winning, a rule without flags
+  hiding a workspace. An account with rules is held to them on every request
+  (the compatibility endpoints by `RUSTRAG-WORKSPACE`, the scoped API by the path);
+  `GET /workspaces` lists only what it may read. An account without rules keeps the
+  access of its role, admins are not restricted. Changes apply at once and survive
+  directory sign-ins.
+
 ### Sign-in
 
 - People can sign in with an LDAP or Active Directory account (`RUSTRAG_LDAP_*`, see

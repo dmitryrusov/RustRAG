@@ -75,6 +75,10 @@
   .status.ok { color: #7fd18b; }
   .status.err { color: var(--danger); }
   .hidden { display: none; }
+  td.flag, th.flag { text-align: center; width: 70px; }
+  td.flag input { width: auto; }
+  .rules input.name { min-width: 180px; }
+  .badge { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
   code { background: #0d1120; padding: 2px 6px; border-radius: 5px; font-size: 12px; }
 </style>
 </head>
@@ -165,10 +169,36 @@
         <h2>Пользователи</h2>
         <table>
           <thead>
-            <tr><th>Логин</th><th>Роль</th><th>Источник</th><th>Статус</th><th></th></tr>
+            <tr><th>Логин</th><th>Роль</th><th>Источник</th><th>Доступ к воркспейсам</th><th>Статус</th><th></th></tr>
           </thead>
           <tbody id="users"></tbody>
         </table>
+      </div>
+
+      <div class="card hidden" id="access-card">
+        <h2>Права на воркспейсы: <span id="access-user"></span></h2>
+        <p class="muted" id="access-note"></p>
+        <table class="rules">
+          <thead>
+            <tr>
+              <th>Воркспейс (имя, <code>префикс*</code> или <code>*</code>)</th>
+              <th class="flag" title="Создание: добавление документов, создание воркспейса">C создание</th>
+              <th class="flag" title="Чтение: запросы, списки, граф">R чтение</th>
+              <th class="flag" title="Изменение: правка графа, переобработка, сохранение">U изменение</th>
+              <th class="flag" title="Удаление: документы, сущности, связи">D удаление</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="access-rows"></tbody>
+        </table>
+        <datalist id="workspace-names"></datalist>
+        <div class="actions">
+          <button class="ghost" id="access-add">+ правило</button>
+          <button class="ghost" id="access-readonly">чтение везде</button>
+          <button class="primary" id="access-save">Сохранить</button>
+          <button class="ghost" id="access-close">Закрыть</button>
+          <span class="status" id="access-status"></span>
+        </div>
       </div>
 
       <div class="card">
@@ -252,16 +282,33 @@
     el("hybrid-search").value = String(settings.query.hybrid_search);
   }
 
+  var currentUsers = [];
+  var editing = null;
+
+  function flags(rule) {
+    return (rule.create ? "C" : "") + (rule.read ? "R" : "") + (rule.update ? "U" : "") + (rule.delete ? "D" : "") || "—";
+  }
+
+  function accessSummary(user) {
+    if (user.role === "admin") { return "всё (admin)"; }
+    var rules = user.access || [];
+    if (!rules.length) { return "по роли: чтение везде"; }
+    var shown = rules.slice(0, 3).map(function (rule) { return rule.workspace + ": " + flags(rule); });
+    return shown.join("; ") + (rules.length > 3 ? " … (" + rules.length + ")" : "");
+  }
+
   function renderUsers(users) {
+    currentUsers = users;
     var body = el("users");
     if (!users.length) {
-      body.innerHTML = "<tr><td colspan='5' class='muted'>Пользователей пока нет. " +
+      body.innerHTML = "<tr><td colspan='6' class='muted'>Пользователей пока нет. " +
         "Пока их нет, доступ по API-токену работает как раньше.</td></tr>";
       return;
     }
     body.innerHTML = users.map(function (user) {
       return "<tr><td>" + esc(user.username) + "</td><td>" + esc(user.role) + "</td><td>" +
         (user.source === "ldap" ? "LDAP / AD" : "локальный") + "</td><td>" +
+        esc(accessSummary(user)) + " <button class='link' data-access='" + esc(user.username) + "'>права</button></td><td>" +
         (user.disabled ? "выключен" : "активен") + "</td><td>" +
         "<button class='link' data-toggle='" + esc(user.username) + "' data-disabled='" +
         (user.disabled ? "0" : "1") + "'>" + (user.disabled ? "включить" : "выключить") +
@@ -359,6 +406,7 @@
         message("user-status", "Удалён", true);
       } catch (error) { message("user-status", error.message, false); }
     }
+    if (target.dataset.access) { openAccess(target.dataset.access); }
     if (target.dataset.toggle) {
       try {
         var users = await api("/admin/users/" + encodeURIComponent(target.dataset.toggle), {
@@ -370,6 +418,76 @@
         message("user-status", "Статус изменён", true);
       } catch (error) { message("user-status", error.message, false); }
     }
+  });
+
+  function accessRow(rule) {
+    var checked = function (value) { return value ? " checked" : ""; };
+    return "<tr><td><input class='name' list='workspace-names' value='" + esc(rule.workspace || "") +
+      "' placeholder='имя, префикс* или *' autocomplete='off'/></td>" +
+      "<td class='flag'><input type='checkbox' data-flag='create'" + checked(rule.create) + "/></td>" +
+      "<td class='flag'><input type='checkbox' data-flag='read'" + checked(rule.read) + "/></td>" +
+      "<td class='flag'><input type='checkbox' data-flag='update'" + checked(rule.update) + "/></td>" +
+      "<td class='flag'><input type='checkbox' data-flag='delete'" + checked(rule.delete) + "/></td>" +
+      "<td><button class='link danger' data-remove='1'>убрать</button></td></tr>";
+  }
+
+  function collectAccess() {
+    var rules = [];
+    Array.prototype.forEach.call(el("access-rows").querySelectorAll("tr"), function (row) {
+      var rule = { workspace: row.querySelector("input.name").value.trim() };
+      Array.prototype.forEach.call(row.querySelectorAll("input[data-flag]"), function (box) {
+        rule[box.dataset.flag] = box.checked;
+      });
+      rules.push(rule);
+    });
+    return rules;
+  }
+
+  async function openAccess(username) {
+    var user = currentUsers.filter(function (item) { return item.username === username; })[0];
+    if (!user) { return; }
+    editing = username;
+    el("access-user").textContent = username;
+    el("access-note").textContent = user.role === "admin"
+      ? "Администратор имеет полный доступ, правила на него не действуют."
+      : "Без правил учётная запись читает и запрашивает везде. С правилами доступ только к перечисленным воркспейсам: " +
+        "применяется самое точное правило (имя, затем длинный префикс, затем *); строка без галочек закрывает воркспейс.";
+    el("access-rows").innerHTML = (user.access || []).map(accessRow).join("");
+    message("access-status", "", true);
+    show("access-card", true);
+    try {
+      var list = await api("/workspaces");
+      el("workspace-names").innerHTML = (list || []).map(function (item) {
+        return "<option value='" + esc(item.name) + "'></option>";
+      }).join("");
+    } catch (error) { /* the list only helps typing */ }
+    el("access-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  el("access-add").addEventListener("click", function () {
+    el("access-rows").insertAdjacentHTML("beforeend", accessRow({ workspace: "", read: true }));
+  });
+  el("access-readonly").addEventListener("click", function () {
+    el("access-rows").innerHTML = accessRow({ workspace: "*", read: true });
+  });
+  el("access-rows").addEventListener("click", function (event) {
+    if (event.target.dataset.remove) {
+      var row = event.target.closest("tr");
+      row.parentNode.removeChild(row);
+    }
+  });
+  el("access-close").addEventListener("click", function () { editing = null; show("access-card", false); });
+  el("access-save").addEventListener("click", async function () {
+    if (!editing) { return; }
+    try {
+      var users = await api("/admin/users/" + encodeURIComponent(editing), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ access: collectAccess() })
+      });
+      renderUsers(users.users || []);
+      message("access-status", "Сохранено", true);
+    } catch (error) { message("access-status", error.message, false); }
   });
 
   el("tab-settings").addEventListener("click", function () {

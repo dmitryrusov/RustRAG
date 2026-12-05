@@ -823,8 +823,12 @@ async fn ui() -> Html<&'static str> {
 
 async fn list_workspaces(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<Vec<WorkspaceSummary>>, ApiError> {
-    Ok(Json(state.registry.list()?))
+    let mut list = state.registry.list()?;
+    // An account with workspace rules sees only the workspaces it may read.
+    list.retain(|summary| auth::may_read(&state, &headers, &summary.name));
+    Ok(Json(list))
 }
 
 async fn create_workspace(

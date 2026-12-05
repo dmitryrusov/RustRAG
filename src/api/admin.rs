@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::settings::Settings;
-use super::users::{Role, SharedUsers, UserStore};
+use super::users::{validate_grants, Grant, Role, SharedUsers, UserStore};
 use super::{ApiError, AppState};
 
 /// The whole page: markup, styles and script in one document.
@@ -88,6 +88,8 @@ pub(super) struct CreateUser {
     pub username: String,
     pub password: String,
     pub role: String,
+    #[serde(default)]
+    pub access: Vec<Grant>,
 }
 
 /// Update a user (password and/or disabled flag); admin only.
@@ -97,6 +99,8 @@ pub(super) struct UpdateUser {
     pub password: Option<String>,
     #[serde(default)]
     pub disabled: Option<bool>,
+    #[serde(default)]
+    pub access: Option<Vec<Grant>>,
 }
 
 /// List users; admin only.
@@ -123,6 +127,8 @@ pub(super) async fn create_user(
         .ok_or_else(|| ApiError::bad_request("role must be admin or viewer"))?;
     super::users::validate_username(&request.username)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let access = validate_grants(request.access)
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
     let hash = super::users::hash_blocking(request.password)
         .await
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
@@ -131,7 +137,7 @@ pub(super) async fn create_user(
         .write()
         .map_err(|_| ApiError::internal("users lock is poisoned"))?;
     store
-        .create_hashed(&request.username, hash, role)
+        .create_hashed(&request.username, hash, role, access)
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(Json(json!({ "users": store.list() })))
 }
@@ -152,11 +158,22 @@ pub(super) async fn update_user(
         ),
         None => None,
     };
+    let access = match request.access.clone() {
+        Some(access) => Some(
+            validate_grants(access).map_err(|error| ApiError::bad_request(error.to_string()))?,
+        ),
+        None => None,
+    };
     let mut store = state
         .users
         .write()
         .map_err(|_| ApiError::internal("users lock is poisoned"))?;
     let mut found = false;
+    if let Some(access) = access {
+        found |= store
+            .set_access(&username, access)
+            .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    }
     if let Some(hash) = hash {
         found |= store
             .set_password_hash(&username, hash)

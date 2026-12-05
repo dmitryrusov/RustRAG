@@ -44,7 +44,7 @@ use sha2::Sha256;
 
 use super::{ApiError, AppState};
 use crate::api::ldap::LdapFailure;
-use crate::api::users::{Role, Source};
+use crate::api::users::{best_grant, Action, Grant, Role, Source};
 use crate::error::Error;
 
 /// Environment variable holding the server token.
@@ -198,10 +198,163 @@ pub(super) async fn require_token(
     let Some(principal) = principal(&state, request.headers()) else {
         return unauthorized();
     };
-    if principal.role != Role::Admin && !is_read(method, path) {
-        return forbidden("admin role required");
+    let default = state.default_workspace.as_deref();
+    if let Err(message) = authorize(default, &principal, method, path, request.headers()) {
+        return forbidden(&message);
     }
     next.run(request).await
+}
+
+/// What a request needs from the account that makes it.
+#[derive(Debug, PartialEq, Eq)]
+enum Need {
+    /// Any signed-in account.
+    Anywhere,
+    /// An administrator.
+    Admin,
+    /// The workspace list: the handler keeps what the account may read.
+    Listing,
+    /// An action on a workspace; `None` is the default one.
+    Workspace(Option<String>, Action),
+    /// A request the workspace rules do not describe.
+    Unknown,
+}
+
+/// Decide whether `principal` may make the request.
+///
+/// An admin may do anything. An account without workspace rules keeps what its
+/// role gave it (a viewer reads and queries everywhere). An account with rules
+/// is held to them: the request is sorted into create, read, update or delete
+/// of one workspace, and the most specific rule for that workspace decides.
+fn authorize(
+    default: Option<&str>,
+    principal: &Principal,
+    method: &Method,
+    path: &str,
+    headers: &HeaderMap,
+) -> Result<(), String> {
+    if principal.role == Role::Admin {
+        return Ok(());
+    }
+    if principal.access.is_empty() {
+        return if is_read(method, path) {
+            Ok(())
+        } else {
+            Err("admin role required".to_string())
+        };
+    }
+    match classify(method, path, headers, default) {
+        Need::Anywhere | Need::Listing => Ok(()),
+        Need::Admin => Err("admin role required".to_string()),
+        Need::Unknown => {
+            Err("this request is not open to an account with workspace rules".to_string())
+        }
+        Need::Workspace(name, action) => {
+            let name = name.unwrap_or_default();
+            if best_grant(&principal.access, &name).is_some_and(|grant| grant.allows(action)) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "no {} access to workspace {}",
+                    action.as_str(),
+                    if name.is_empty() { "(default)" } else { &name }
+                ))
+            }
+        }
+    }
+}
+
+/// Sort a request into what it needs. The compatibility endpoints work on the
+/// workspace of the `RUSTRAG-WORKSPACE` header, else the default one.
+fn classify(method: &Method, path: &str, headers: &HeaderMap, default: Option<&str>) -> Need {
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let get = *method == Method::GET;
+    let post = *method == Method::POST;
+    let delete = *method == Method::DELETE;
+    let scoped = |action: Action| {
+        let name =
+            super::compat::requested_workspace(headers).or_else(|| default.map(str::to_string));
+        Need::Workspace(name, action)
+    };
+    match segments.as_slice() {
+        ["workspaces"] if get => Need::Listing,
+        ["workspaces", name] if get => Need::Workspace(Some((*name).to_string()), Action::Read),
+        ["workspaces", name] if post => Need::Workspace(Some((*name).to_string()), Action::Create),
+        ["workspaces", name, rest @ ..] => {
+            let name = Some((*name).to_string());
+            match rest {
+                ["index" | "chunks" | "records"] if post => Need::Workspace(name, Action::Create),
+                ["save" | "close"] if post => Need::Workspace(name, Action::Update),
+                ["query"] if post => Need::Workspace(name, Action::Read),
+                ["chunks", _] | ["assets"] | ["assets", _] if get => {
+                    Need::Workspace(name, Action::Read)
+                }
+                _ => Need::Unknown,
+            }
+        }
+        ["settings"] | ["admin", ..] => Need::Admin,
+        ["auth", "verify"]
+        | ["ui", "customization"]
+        | ["api", "version" | "tags" | "ps"]
+        | ["documents", "supported_file_types"]
+            if get =>
+        {
+            Need::Anywhere
+        }
+        ["documents", "pipeline_status" | "status_counts" | "source_conflicts"]
+        | ["documents", "track_status", _]
+        | ["documents", "scan", "status", _]
+        | ["graphs"]
+        | ["graph", "label", _]
+        | ["graph", "entity", "exists"]
+            if get =>
+        {
+            scoped(Action::Read)
+        }
+        ["documents", "paginated"]
+        | ["query"]
+        | ["query", "data" | "stream"]
+        | ["api", "chat" | "generate"]
+            if post =>
+        {
+            scoped(Action::Read)
+        }
+        ["documents", "text" | "texts" | "scan" | "upload"]
+        | ["graph", "entity" | "relation", "create"]
+            if post =>
+        {
+            scoped(Action::Create)
+        }
+        ["documents", "reprocess_failed" | "cancel_pipeline"]
+        | ["documents", "recovery", "force_reset"]
+        | ["documents", "source_conflicts", "repair"]
+        | ["graph", "entity" | "relation", "edit"]
+        | ["graph", "entities", "merge"]
+            if post =>
+        {
+            scoped(Action::Update)
+        }
+        ["documents"]
+        | ["documents", "delete_document"]
+        | ["graph", "entity" | "relation", "delete"]
+            if delete =>
+        {
+            scoped(Action::Delete)
+        }
+        _ => Need::Unknown,
+    }
+}
+
+/// Whether the account may read `workspace`: its rules, or the role when it has none.
+pub(super) fn may_read(state: &AppState, headers: &HeaderMap, workspace: &str) -> bool {
+    if state.auth.is_none() {
+        return true;
+    }
+    match principal(state, headers) {
+        None => false,
+        Some(principal) if principal.role == Role::Admin || principal.access.is_empty() => true,
+        Some(principal) => best_grant(&principal.access, workspace).is_some_and(|grant| grant.read),
+    }
 }
 
 /// Methods that do not change anything.
@@ -401,6 +554,8 @@ pub(crate) struct Principal {
     pub username: String,
     /// Effective role.
     pub role: crate::api::users::Role,
+    /// Workspace rules of the account; empty keeps the access of the role.
+    pub access: Vec<Grant>,
 }
 
 impl AuthConfig {
@@ -460,6 +615,7 @@ pub(super) fn principal(state: &AppState, headers: &HeaderMap) -> Option<Princip
             return Some(Principal {
                 username: "api".to_string(),
                 role: Role::Admin,
+                access: Vec::new(),
             });
         }
         if let Some((subject, _role)) = auth.claims(&candidate, now) {
@@ -467,13 +623,15 @@ pub(super) fn principal(state: &AppState, headers: &HeaderMap) -> Option<Princip
                 return Some(Principal {
                     username: "api".to_string(),
                     role: Role::Admin,
+                    access: Vec::new(),
                 });
             }
             let users = state.users.read().ok()?;
-            let current = users.role_of(&subject)?;
+            let (current, access) = users.session_of(&subject)?;
             return Some(Principal {
                 username: subject,
                 role: current,
+                access,
             });
         }
     }
@@ -492,6 +650,7 @@ pub(super) fn require_principal(
         return Ok(Principal {
             username: "guest".to_string(),
             role: Role::Viewer,
+            access: Vec::new(),
         });
     }
     principal(state, headers).ok_or_else(|| ApiError::unauthorized("Not authenticated"))
@@ -666,6 +825,168 @@ pub(super) fn login_response(state: &AppState, password: &str) -> Response {
         response.headers_mut().append(header::SET_COOKIE, value);
     }
     response
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    fn account(rules: &[(&str, &str)]) -> Principal {
+        // "crud" letters switch the four actions on.
+        let access = rules
+            .iter()
+            .map(|(workspace, letters)| Grant {
+                workspace: (*workspace).to_string(),
+                create: letters.contains('c'),
+                read: letters.contains('r'),
+                update: letters.contains('u'),
+                delete: letters.contains('d'),
+            })
+            .collect();
+        Principal {
+            username: "editor".into(),
+            role: Role::Viewer,
+            access,
+        }
+    }
+
+    fn headers(workspace: Option<&str>) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        if let Some(name) = workspace {
+            map.insert("rustrag-workspace", name.parse().unwrap());
+        }
+        map
+    }
+
+    fn allowed(who: &Principal, method: Method, path: &str, workspace: Option<&str>) -> bool {
+        authorize(Some("gost"), who, &method, path, &headers(workspace)).is_ok()
+    }
+
+    #[test]
+    fn an_admin_may_do_anything() {
+        let admin = Principal {
+            username: "root".into(),
+            role: Role::Admin,
+            access: Vec::new(),
+        };
+        assert!(allowed(&admin, Method::DELETE, "/documents", None));
+        assert!(allowed(&admin, Method::PATCH, "/admin/users/x", None));
+    }
+
+    #[test]
+    fn an_account_without_rules_keeps_the_role() {
+        let viewer = account(&[]);
+        assert!(allowed(&viewer, Method::POST, "/query", Some("anything")));
+        assert!(allowed(&viewer, Method::GET, "/workspaces", None));
+        assert!(!allowed(&viewer, Method::POST, "/documents/text", None));
+        assert!(!allowed(&viewer, Method::DELETE, "/documents", None));
+    }
+
+    #[test]
+    fn each_action_needs_its_own_flag() {
+        let who = account(&[("gost", "r"), ("notes", "rcud")]);
+        // Read-only on gost: the default workspace.
+        assert!(allowed(&who, Method::POST, "/query", None));
+        assert!(allowed(&who, Method::GET, "/graphs", None));
+        assert!(allowed(&who, Method::POST, "/documents/paginated", None));
+        assert!(!allowed(&who, Method::POST, "/documents/text", None));
+        assert!(!allowed(&who, Method::POST, "/graph/entity/edit", None));
+        assert!(!allowed(
+            &who,
+            Method::DELETE,
+            "/documents/delete_document",
+            None
+        ));
+        // Everything on notes, chosen by the header.
+        for (method, path) in [
+            (Method::POST, "/documents/upload"),
+            (Method::POST, "/graph/entity/create"),
+            (Method::POST, "/graph/entities/merge"),
+            (Method::DELETE, "/graph/relation/delete"),
+            (Method::DELETE, "/documents"),
+        ] {
+            assert!(allowed(&who, method, path, Some("notes")), "{path}");
+            // The same request on another workspace is refused.
+            assert!(!allowed(&who, Method::POST, "/query", Some("other")));
+        }
+    }
+
+    #[test]
+    fn the_scoped_api_follows_the_name_in_the_path() {
+        let who = account(&[("gost*", "r"), ("gost_g001", "rcu")]);
+        assert!(allowed(
+            &who,
+            Method::POST,
+            "/workspaces/gost_g000/query",
+            None
+        ));
+        assert!(allowed(&who, Method::GET, "/workspaces/gost_g000", None));
+        assert!(!allowed(
+            &who,
+            Method::POST,
+            "/workspaces/gost_g000/chunks",
+            None
+        ));
+        assert!(allowed(
+            &who,
+            Method::POST,
+            "/workspaces/gost_g001/chunks",
+            None
+        ));
+        assert!(allowed(
+            &who,
+            Method::POST,
+            "/workspaces/gost_g001/save",
+            None
+        ));
+        assert!(allowed(
+            &who,
+            Method::POST,
+            "/workspaces/gost_g001/close",
+            Some("x")
+        ));
+        assert!(!allowed(
+            &who,
+            Method::POST,
+            "/workspaces/private/query",
+            None
+        ));
+        // Creating a workspace is a create on its name.
+        assert!(!allowed(&who, Method::POST, "/workspaces/gost_new", None));
+        let maker = account(&[("team_*", "rc")]);
+        assert!(allowed(&maker, Method::POST, "/workspaces/team_a", None));
+        assert!(!allowed(&maker, Method::POST, "/workspaces/other", None));
+    }
+
+    #[test]
+    fn a_rule_without_flags_hides_a_workspace_the_wildcard_opens() {
+        let who = account(&[("*", "r"), ("secret", "")]);
+        assert!(allowed(&who, Method::POST, "/query", Some("public")));
+        assert!(!allowed(&who, Method::POST, "/query", Some("secret")));
+        assert!(!allowed(&who, Method::GET, "/workspaces/secret", None));
+    }
+
+    #[test]
+    fn administration_and_unknown_requests_stay_closed() {
+        let who = account(&[("*", "rcud")]);
+        assert!(!allowed(&who, Method::PUT, "/settings", None));
+        assert!(!allowed(&who, Method::GET, "/admin/users", None));
+        assert!(!allowed(&who, Method::PATCH, "/admin/users/x", None));
+        assert!(!allowed(&who, Method::POST, "/something/new", None));
+        assert!(!allowed(&who, Method::PUT, "/workspaces/x/query", None));
+        assert!(allowed(&who, Method::GET, "/auth/verify", None));
+        assert!(allowed(&who, Method::GET, "/workspaces", None));
+    }
+
+    #[test]
+    fn without_a_default_workspace_only_a_wildcard_rule_applies() {
+        let named = account(&[("gost", "r")]);
+        let all = account(&[("*", "r")]);
+        let ask =
+            |who: &Principal| authorize(None, who, &Method::POST, "/query", &headers(None)).is_ok();
+        assert!(!ask(&named));
+        assert!(ask(&all));
+    }
 }
 
 #[cfg(test)]
