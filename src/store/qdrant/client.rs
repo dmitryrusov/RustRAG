@@ -169,16 +169,21 @@ impl Client {
     /// Every point, in `ord` order, with the stored `ord` and window of each
     /// when every point has them in increasing order.
     async fn load(&self) -> Result<LoadedVectors> {
-        let values = self.scroll_values(None).await?;
-        let mut points = Vec::with_capacity(values.len());
+        let mut points = Vec::new();
         let mut trackable = true;
-        for (index, value) in values.iter().enumerate() {
-            let payload = value.get("payload").unwrap_or(&Value::Null);
-            trackable &= payload.get("ord").and_then(Value::as_u64).is_some()
-                && payload.get("rustrag").and_then(Value::as_bool) == Some(true);
-            let (ord, record) = decode_point(value, index as u64)?;
-            points.push((ord, record, payload_window(payload)));
-        }
+        // Each page is decoded and dropped before the next one is read, so the
+        // peak is the decoded vectors plus one page, not every point as JSON.
+        self.scroll_pages(None, |page| {
+            for value in page {
+                let payload = value.get("payload").unwrap_or(&Value::Null);
+                trackable &= payload.get("ord").and_then(Value::as_u64).is_some()
+                    && payload.get("rustrag").and_then(Value::as_bool) == Some(true);
+                let (ord, record) = decode_point(value, points.len() as u64)?;
+                points.push((ord, record, payload_window(payload)));
+            }
+            Ok(())
+        })
+        .await?;
         points.sort_by_key(|(ord, _, _)| *ord);
         let stored = trackable.then(|| {
             points
@@ -216,11 +221,26 @@ impl Client {
     }
 
     async fn scroll(&self, filter: Option<Value>) -> Result<Vec<(u64, VectorRecord)>> {
-        decode_points(&self.scroll_values(filter).await?)
+        let mut points: Vec<(u64, VectorRecord)> = Vec::new();
+        self.scroll_pages(filter, |page| {
+            for value in page {
+                let decoded = decode_point(value, points.len() as u64)?;
+                points.push(decoded);
+            }
+            Ok(())
+        })
+        .await?;
+        points.sort_by_key(|(ord, _)| *ord);
+        Ok(points)
     }
 
-    async fn scroll_values(&self, filter: Option<Value>) -> Result<Vec<Value>> {
-        let mut points = Vec::new();
+    /// Read every matching point, one page at a time, and hand each page to
+    /// `each`. A missing collection yields no page.
+    async fn scroll_pages(
+        &self,
+        filter: Option<Value>,
+        mut each: impl FnMut(&[Value]) -> Result<()>,
+    ) -> Result<()> {
         let mut offset: Option<Value> = None;
         loop {
             let mut body = json!({
@@ -236,13 +256,13 @@ impl Client {
             }
             let response = match self.scroll_page(body, offset.is_none()).await? {
                 Some(response) => response,
-                None => return Ok(Vec::new()),
+                None => return Ok(()),
             };
             let result = response
                 .get("result")
                 .ok_or_else(|| Error::Message("qdrant: scroll response has no result".into()))?;
             if let Some(page) = result.get("points").and_then(Value::as_array) {
-                points.extend(page.iter().cloned());
+                each(page)?;
             }
             match result
                 .get("next_page_offset")
@@ -259,7 +279,7 @@ impl Client {
                 None => break,
             }
         }
-        Ok(points)
+        Ok(())
     }
 
     /// Approximate top candidates as payload-only hits.
@@ -1060,17 +1080,6 @@ pub(super) fn vector_hash(record: &VectorRecord) -> String {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
     md5_hex(&bytes)
-}
-
-/// Decode scroll or search points into records, ordered by payload `ord`.
-fn decode_points(points: &[Value]) -> Result<Vec<(u64, VectorRecord)>> {
-    let mut out = Vec::with_capacity(points.len());
-    for point in points {
-        let decoded = decode_point(point, out.len() as u64)?;
-        out.push(decoded);
-    }
-    out.sort_by_key(|(ord, _)| *ord);
-    Ok(out)
 }
 
 /// Decode one point with its vector; `fallback_ord` is used without `ord`.

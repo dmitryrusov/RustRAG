@@ -335,6 +335,11 @@ services:
       - ${RUSTRAG_QDRANT_URL:-http://qdrant:6333}
       - --graph-url
       - ${RUSTRAG_GRAPH_URL:-postgres://postgres:rustrag-pg@postgres:5432/rustrag}
+      # The graph pages read PostgreSQL by key; without this the server loads
+      # every vector of the workspace into memory at start.
+      - --vector-ann
+      - --vector-ann-limit
+      - "256"
     volumes:
       - rustrag-workspaces:/data/workspaces
     networks:

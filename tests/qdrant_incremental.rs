@@ -114,8 +114,15 @@ async fn scroll(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Va
         .unwrap_or(true);
     let mut state = state.lock().unwrap();
     state.scroll_requests += 1;
-    let points: Vec<Value> = state
-        .points
+    // The mock's offset is the index of the first point of the page.
+    let start = body.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let limit = body
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(usize::MAX, |limit| limit as usize);
+    let end = start.saturating_add(limit).min(state.points.len());
+    let next = (end < state.points.len()).then_some(end);
+    let points: Vec<Value> = state.points[start.min(end)..end]
         .iter()
         .map(|point| {
             let mut point = point.clone();
@@ -128,7 +135,7 @@ async fn scroll(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Va
         })
         .collect();
     Json(json!({
-        "result": { "points": points, "next_page_offset": null },
+        "result": { "points": points, "next_page_offset": next },
         "status": "ok",
         "time": 0.0
     }))
@@ -698,5 +705,43 @@ fn a_collection_changed_elsewhere_is_compared_in_full() {
     assert_eq!(ords.keys().collect::<Vec<_>>(), ["a", "b", "c"]);
     assert!(ords["a"] < ords["b"] && ords["b"] < ords["c"]);
     drop(workspace);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_large_collection_is_read_in_pages() {
+    let mock = Mock::start();
+    let root = temp_root("pages");
+    let config = VectorStoreConfig::new(&mock.address).with_collection("rustrag_pages");
+
+    let mut workspace = Workspace::create_with_vectors(&root, Some(&config)).unwrap();
+    let vectors: Vec<VectorRecord> = (0..2500)
+        .map(|index| {
+            vector(
+                VectorKind::Entity,
+                &format!("e{index:05}"),
+                [index as f32, 1.0, 0.0],
+            )
+        })
+        .collect();
+    workspace
+        .add_records(Vec::new(), Vec::new(), vectors.clone())
+        .unwrap();
+    workspace.save().unwrap();
+    drop(workspace);
+
+    let scrolls = mock.scroll_requests();
+    let reopened = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
+    assert_eq!(
+        mock.scroll_requests() - scrolls,
+        3,
+        "1024 + 1024 + 452 points"
+    );
+    assert_eq!(reopened.vectors().len(), 2500);
+    for (stored, expected) in reopened.vectors().iter().zip(&vectors) {
+        assert_eq!(stored.id, expected.id);
+        assert_eq!(stored.vector, expected.vector);
+    }
+    drop(reopened);
     let _ = fs::remove_dir_all(root);
 }

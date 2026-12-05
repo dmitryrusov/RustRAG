@@ -285,6 +285,15 @@ All notable changes to RustRAG are documented here.
   lock (the background worker and `POST /workspaces/{name}/documents`); the
   lock covers only the insert and the save.
 
+### Memory
+
+- Opening a Qdrant workspace with exact retrieval decodes the points page by
+  page: the peak is the decoded vectors plus one page, no longer every point
+  kept as JSON until the end.
+- The `rustrag-graph` service in `deploy/compose.yml` starts with
+  `--vector-ann`, so it no longer loads every vector of `gost` at start (the
+  graph pages read PostgreSQL by key).
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the
