@@ -94,6 +94,9 @@ pub struct Workspace {
     pub(super) llm_cache: Vec<LlmCacheEntry>,
     pub(super) chunks: Vec<StoredChunk>,
     pub(super) chunk_positions: HashMap<String, usize>,
+    /// Positions of the chunks of each document, in increasing order within
+    /// one `insert_document` call. Kept next to `chunk_positions`.
+    pub(super) document_chunks: HashMap<String, Vec<usize>>,
     pub(super) entities: Vec<StoredEntity>,
     pub(super) relations: Vec<StoredRelation>,
     pub(super) vectors: Vec<VectorRecord>,
@@ -137,6 +140,7 @@ impl Workspace {
             chunk_positions.insert(chunk.id.clone(), index);
             bm25.add_document(&chunk.id, &chunk_analysis(chunk), &chunk_meta(chunk))?;
         }
+        let document_chunks = index_documents(&chunks);
         Ok(Self {
             root: root.clone(),
             records_dir: RwLock::new(root),
@@ -145,6 +149,7 @@ impl Workspace {
             llm_cache: Vec::new(),
             chunks,
             chunk_positions,
+            document_chunks,
             entities,
             relations,
             vectors,
@@ -252,6 +257,32 @@ impl Workspace {
         self.chunk_positions
             .get(id)
             .map(|&position| &self.chunks[position])
+    }
+
+    /// The chunks a document owns, in insertion order.
+    pub fn document_chunks(&self, document_id: &str) -> Vec<&StoredChunk> {
+        let Some(positions) = self.document_chunks.get(document_id) else {
+            return Vec::new();
+        };
+        let mut positions = positions.clone();
+        positions.sort_unstable();
+        positions.dedup();
+        positions
+            .into_iter()
+            .map(|position| &self.chunks[position])
+            .filter(|chunk| chunk.owners().contains(&document_id))
+            .collect()
+    }
+
+    /// Rebuild the chunk lookups after the chunk list was replaced.
+    pub(super) fn reindex_chunks(&mut self) {
+        self.chunk_positions = self
+            .chunks
+            .iter()
+            .enumerate()
+            .map(|(index, chunk)| (chunk.id.clone(), index))
+            .collect();
+        self.document_chunks = index_documents(&self.chunks);
     }
 
     /// Append graph records and vectors without a document.
@@ -799,7 +830,9 @@ impl Workspace {
         }
         VectorLedger::of(&mut self.vector_ledger).put(&mut self.vectors, vectors);
         self.record_processed_status(&document.id, &document.source);
-        self.close_editions()?;
+        if let Some(work) = &document.work {
+            self.close_works(Some(work))?;
+        }
         Ok(())
     }
 
@@ -809,11 +842,7 @@ impl Workspace {
     /// status row for the WebUI. The worker calls this through `add_document`
     /// and then stamps the final `chunks_count`.
     fn record_processed_status(&mut self, document_id: &str, source: &str) {
-        let chunks: Vec<&StoredChunk> = self
-            .chunks
-            .iter()
-            .filter(|chunk| chunk.owners().contains(&document_id))
-            .collect();
+        let chunks = self.document_chunks(document_id);
         let content_length: usize = chunks
             .iter()
             .map(|chunk| chunk.content.chars().count())
@@ -913,6 +942,10 @@ impl Workspace {
                 }
                 if !existing.document_ids.contains(&chunk.document_id) {
                     existing.document_ids.push(chunk.document_id.clone());
+                    self.document_chunks
+                        .entry(chunk.document_id.clone())
+                        .or_default()
+                        .push(position);
                 }
                 existing.shared = existing.document_ids.len() > 1;
                 existing.window.merge(&chunk.window);
@@ -923,8 +956,14 @@ impl Workspace {
             let meta = chunk_meta(&chunk);
             self.bm25
                 .add_document(&chunk.id, &chunk_analysis(&chunk), &meta)?;
-            self.chunk_positions
-                .insert(chunk.id.clone(), self.chunks.len());
+            let position = self.chunks.len();
+            self.chunk_positions.insert(chunk.id.clone(), position);
+            for owner in chunk.document_ids.iter().chain([&chunk.document_id]) {
+                let positions = self.document_chunks.entry(owner.clone()).or_default();
+                if positions.last() != Some(&position) {
+                    positions.push(position);
+                }
+            }
             self.chunks.push(chunk);
         }
         Ok(window)
@@ -948,9 +987,20 @@ impl Workspace {
     ///
     /// Propagates BM25 window updates.
     pub fn close_editions(&mut self) -> Result<()> {
+        self.close_works(None)
+    }
+
+    /// `close_editions` for one work, or for every work when `only` is `None`.
+    ///
+    /// Adding one document can only change the windows of its own work, so the
+    /// per-document path leaves the other editions alone.
+    fn close_works(&mut self, only: Option<&str>) -> Result<()> {
         let mut works: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, document) in self.documents.iter().enumerate() {
             if let Some(work) = &document.work {
+                if only.is_some_and(|only| only != work) {
+                    continue;
+                }
                 works.entry(work.clone()).or_default().push(index);
             }
         }
@@ -986,29 +1036,39 @@ impl Workspace {
                 end = begin;
             }
         }
-        for (document_id, valid_to) in changed {
-            for chunk in self
-                .chunks
-                .iter_mut()
-                .filter(|chunk| chunk.document_id == document_id && !chunk.shared)
-            {
-                chunk.window.valid_to = valid_to;
+        if changed.is_empty() {
+            return Ok(());
+        }
+        for (document_id, valid_to) in &changed {
+            let Some(positions) = self.document_chunks.get(document_id) else {
+                continue;
+            };
+            for &position in positions {
+                let chunk = &mut self.chunks[position];
+                if chunk.document_id != *document_id || chunk.shared {
+                    continue;
+                }
+                chunk.window.valid_to = *valid_to;
                 self.bm25
                     .set_window(&chunk.id, chunk.window.valid_from, chunk.window.valid_to)?;
             }
-            for entity in self
-                .entities
-                .iter_mut()
-                .filter(|entity| entity.document_id.as_deref() == Some(document_id.as_str()))
-            {
-                entity.window.valid_to = valid_to;
+        }
+        let closed: HashMap<&str, Option<Date>> = changed
+            .iter()
+            .map(|(id, valid_to)| (id.as_str(), *valid_to))
+            .collect();
+        for entity in &mut self.entities {
+            if let Some(valid_to) = entity.document_id.as_deref().and_then(|id| closed.get(id)) {
+                entity.window.valid_to = *valid_to;
             }
-            for relation in self
-                .relations
-                .iter_mut()
-                .filter(|relation| relation.document_id.as_deref() == Some(document_id.as_str()))
+        }
+        for relation in &mut self.relations {
+            if let Some(valid_to) = relation
+                .document_id
+                .as_deref()
+                .and_then(|id| closed.get(id))
             {
-                relation.window.valid_to = valid_to;
+                relation.window.valid_to = *valid_to;
             }
         }
         Ok(())
@@ -1422,6 +1482,20 @@ fn merge_relations(rows: Vec<StoredRelation>) -> Vec<StoredRelation> {
         }
     }
     merged
+}
+
+/// Positions of the chunks of each document, by every owner.
+pub(super) fn index_documents(chunks: &[StoredChunk]) -> HashMap<String, Vec<usize>> {
+    let mut by_document: HashMap<String, Vec<usize>> = HashMap::new();
+    for (position, chunk) in chunks.iter().enumerate() {
+        for owner in chunk.document_ids.iter().chain([&chunk.document_id]) {
+            let positions = by_document.entry(owner.clone()).or_default();
+            if positions.last() != Some(&position) {
+                positions.push(position);
+            }
+        }
+    }
+    by_document
 }
 
 #[cfg(test)]

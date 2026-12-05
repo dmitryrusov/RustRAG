@@ -264,6 +264,15 @@ All notable changes to RustRAG are documented here.
   number. Stored ordinals need no migration. A Qdrant scroll page holds 1024
   points with vectors or 4096 payloads (was 256).
 
+### Indexing
+
+- Adding a document no longer scans the whole workspace: the chunks of a
+  document come from an index by owner (the processed status and the
+  `/documents` fallback used to walk every chunk, allocating per chunk), and
+  closing editions looks only at the work of the new document. A bulk close now
+  updates entities and relations in one pass instead of one pass per closed
+  document.
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the

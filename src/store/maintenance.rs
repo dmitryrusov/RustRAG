@@ -183,12 +183,7 @@ impl Workspace {
             kept_chunks.push(chunk);
         }
         self.chunks = kept_chunks;
-        self.chunk_positions = self
-            .chunks
-            .iter()
-            .enumerate()
-            .map(|(index, chunk)| (chunk.id.clone(), index))
-            .collect();
+        self.reindex_chunks();
 
         let entities_before = self.entities.len();
         self.entities.retain_mut(|entity| {
@@ -287,6 +282,7 @@ impl Workspace {
         self.llm_cache.clear();
         self.chunks.clear();
         self.chunk_positions.clear();
+        self.document_chunks.clear();
         self.entities.clear();
         self.relations.clear();
         self.vectors.clear();

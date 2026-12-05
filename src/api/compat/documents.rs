@@ -87,11 +87,7 @@ impl DocStatusView {
     }
 
     fn legacy(document: &DocumentRecord, workspace: &Workspace) -> Self {
-        let chunks: Vec<_> = workspace
-            .chunks()
-            .iter()
-            .filter(|chunk| chunk.owners().contains(&document.id.as_str()))
-            .collect();
+        let chunks = workspace.document_chunks(&document.id);
         let content_length: usize = chunks
             .iter()
             .map(|chunk| chunk.content.chars().count())

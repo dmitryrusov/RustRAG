@@ -151,8 +151,20 @@ fn shared_chunk_and_vector_survive_deleting_one_owner() {
             Vec::new(),
         )
         .unwrap();
+    let ids = |workspace: &Workspace, document: &str| -> Vec<String> {
+        workspace
+            .document_chunks(document)
+            .iter()
+            .map(|chunk| chunk.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&workspace, "doc-a"), ["chunk-a", "chunk-shared"]);
+    assert_eq!(ids(&workspace, "doc-b"), ["chunk-shared", "chunk-b"]);
+    assert_eq!(workspace.doc_status("doc-a").unwrap().chunks_count, 2);
     let report = workspace.remove_documents(&["doc-a".to_string()]).unwrap();
     assert_eq!(report.documents, 1);
+    assert!(ids(&workspace, "doc-a").is_empty());
+    assert_eq!(ids(&workspace, "doc-b"), ["chunk-shared", "chunk-b"]);
     let kept = workspace.chunk("chunk-shared").unwrap();
     assert_eq!(kept.document_id, "doc-b");
     assert!(!kept.shared);

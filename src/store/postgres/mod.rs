@@ -32,7 +32,6 @@
 //! saving a workspace), and neither case can build a nested runtime. All
 //! operations are therefore commands on a channel.
 
-use std::collections::HashMap;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
@@ -584,12 +583,11 @@ impl Workspace {
             self.assets.push(asset);
         }
         self.pipeline = source.pipeline.clone();
-        self.chunk_positions = HashMap::with_capacity(self.chunks.len());
         let mut bm25 = Bm25Index::new(Bm25Params::legal());
-        for (index, chunk) in self.chunks.iter().enumerate() {
-            self.chunk_positions.insert(chunk.id.clone(), index);
+        for chunk in &self.chunks {
             bm25.add_document(&chunk.id, &chunk_analysis(chunk), &chunk_meta(chunk))?;
         }
+        self.reindex_chunks();
         self.bm25 = bm25;
         Ok(())
     }
