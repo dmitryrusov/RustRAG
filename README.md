@@ -524,7 +524,7 @@ operator secret of at least 16 characters. Protected requests present one of:
 - `X-API-Key: <token>`
 - the `rustrag_token` cookie
 
-`POST /login` accepts JSON or the OAuth2 form, compares in constant time and returns an HS256
+`GET /login` is a sign-in page (name and password, or the token with an empty name); the application's own welcome and sign-in screens lead to it. `POST /login` accepts JSON or the OAuth2 form, compares in constant time and returns an HS256
 JWT valid for eight hours plus an HttpOnly cookie. `/health`, `/auth-status`, `/login` and
 static assets stay public; an anonymous `/health` does not show directories or provider
 addresses, and provider URLs never show credentials or a query string.

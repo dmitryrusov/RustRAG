@@ -17,6 +17,15 @@ All notable changes to RustRAG are documented here.
 
 ### Sign-in
 
+- `GET /login` is a sign-in page of the server (name and password, or the API token
+  with an empty name): it says why a sign-in failed (wrong password, too many attempts
+  with the wait, directory unavailable), mentions the directory when LDAP is on, and
+  takes the person back to the page they came from. The application's own welcome and
+  sign-in screens (`#/welcome`, `#/login`) lead to it; with authentication off it opens
+  the page as a guest at once.
+- The admin-page link and the workspace selector that the server adds to the pages sit in
+  one bar in the middle of the header; they used to lie over the version and the
+  repository button.
 - People can sign in with an LDAP or Active Directory account (`RUSTRAG_LDAP_*`, see
   the README). The server finds the person, binds as that person with the typed
   password, and takes the role from the groups (`RUSTRAG_LDAP_ADMIN_GROUPS`,

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex"/>
+<link rel="icon" type="image/png" href="/favicon.png"/>
+<title>RustRAG</title>
+<style>
+  :root { color-scheme: light dark; --bg: #eefaf6; --panel: #ffffff; --line: #d9e3e0; --text: #14161f; --muted: #5d6b73; --accent: #101426; --danger: #c0392b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0f1322; --panel: #161c30; --line: #26304a; --text: #e6e9f2; --muted: #97a1b8; --accent: #e8c547; --danger: #ff8a80; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main {
+    width: 100%; max-width: 380px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 28px 26px 24px; box-shadow: 0 8px 28px rgba(16, 20, 38, .10);
+  }
+  .brand { display: grid; justify-items: center; gap: 8px; margin-bottom: 18px; }
+  .brand svg { width: 56px; height: 56px; }
+  h1 { margin: 0; font-size: 24px; font-weight: 700; }
+  label { display: block; margin: 14px 0 5px; font-size: 13px; color: var(--muted); }
+  input {
+    width: 100%; padding: 10px 12px; font-size: 15px; color: var(--text);
+    background: transparent; border: 1px solid var(--line); border-radius: 9px;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button {
+    width: 100%; margin-top: 20px; padding: 11px 14px; font-size: 15px; font-weight: 600;
+    color: #fff; background: #101426; border: 0; border-radius: 9px; cursor: pointer;
+  }
+  @media (prefers-color-scheme: dark) { button { color: #14161f; background: #e8c547; } }
+  button:disabled { opacity: .6; cursor: default; }
+  .status { min-height: 22px; margin-top: 12px; font-size: 13.5px; color: var(--danger); }
+  .note { margin: 14px 0 0; font-size: 12.5px; color: var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand">
+    <svg viewBox="0 0 64 64" role="img" aria-label="RustRAG">
+      <rect width="64" height="64" rx="12" fill="#101426"/>
+      <g fill="#e8c547">
+        <rect x="14" y="7" width="7" height="7"/><rect x="21" y="7" width="7" height="7"/>
+        <rect x="28" y="7" width="7" height="7"/><rect x="35" y="7" width="7" height="7"/>
+        <rect x="14" y="14" width="7" height="7"/><rect x="42" y="14" width="7" height="7"/>
+        <rect x="14" y="21" width="7" height="7"/><rect x="42" y="21" width="7" height="7"/>
+        <rect x="14" y="28" width="7" height="7"/><rect x="21" y="28" width="7" height="7"/>
+        <rect x="28" y="28" width="7" height="7"/><rect x="35" y="28" width="7" height="7"/>
+        <rect x="14" y="35" width="7" height="7"/><rect x="28" y="35" width="7" height="7"/>
+        <rect x="14" y="42" width="7" height="7"/><rect x="35" y="42" width="7" height="7"/>
+        <rect x="14" y="49" width="7" height="7"/><rect x="42" y="49" width="7" height="7"/>
+      </g>
+    </svg>
+    <h1>RustRAG</h1>
+  </div>
+  <form id="form" autocomplete="on">
+    <label for="username">Имя пользователя</label>
+    <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" autofocus/>
+    <label for="password">Пароль</label>
+    <input id="password" name="password" type="password" autocomplete="current-password"/>
+    <button type="submit" id="submit">Войти</button>
+    <div class="status" id="status" role="alert" aria-live="polite"></div>
+  </form>
+  <p class="note" id="ldap-note" hidden>Можно войти учётной записью каталога LDAP / Active Directory: тем же именем и паролем, что и в сети.</p>
+  <p class="note">Вход по токену API: оставьте имя пользователя пустым и введите токен в поле пароля.</p>
+</main>
+<script>
+(function () {
+  "use strict";
+  var KEY = "RUSTRAG-API-TOKEN";
+  var form = document.getElementById("form");
+  var status = document.getElementById("status");
+  var button = document.getElementById("submit");
+
+  // Only a path of this server: a link must not send the person elsewhere.
+  function nextPath() {
+    var value = new URLSearchParams(window.location.search).get("next") || "/";
+    return /^\/(?!\/)[^\s\\]*$/.test(value) && value.indexOf("/login") !== 0 ? value : "/";
+  }
+
+  function remember(body) {
+    try {
+      window.localStorage.setItem(KEY, body.access_token);
+      if (body.core_version) { window.localStorage.setItem("RUSTRAG-CORE-VERSION", body.core_version); }
+      if (body.api_version) { window.localStorage.setItem("RUSTRAG-API-VERSION", body.api_version); }
+      window.localStorage.setItem("RUSTRAG-WEBUI-TITLE", body.webui_title || "RustRAG");
+    } catch (error) { /* the cookie of the server still signs the requests */ }
+  }
+
+  function enter(body) {
+    remember(body);
+    window.location.replace(nextPath());
+  }
+
+  async function init() {
+    try {
+      var response = await fetch("/auth-status", { cache: "no-store" });
+      var info = await response.json();
+      if (info.auth_mode === "disabled" && info.access_token) {
+        // Nothing to sign in to: the page opens as a guest.
+        enter({ access_token: info.access_token, core_version: info.core_version, api_version: info.api_version, webui_title: info.webui_title });
+        return;
+      }
+      document.getElementById("ldap-note").hidden = !info.ldap_enabled;
+    } catch (error) { /* the form still works */ }
+  }
+
+  function explain(response) {
+    if (response.status === 401) { return "Неверное имя пользователя или пароль."; }
+    if (response.status === 429) {
+      var wait = Number(response.headers.get("Retry-After")) || 0;
+      return "Слишком много попыток входа." + (wait ? " Повторите через " + wait + " с." : " Повторите позже.");
+    }
+    if (response.status === 503) { return "Каталог пользователей недоступен. Повторите позже."; }
+    return "Не удалось войти (код " + response.status + ").";
+  }
+
+  form.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    var username = document.getElementById("username").value.trim();
+    var password = document.getElementById("password").value;
+    if (!password) { status.textContent = username ? "Введите пароль." : "Введите пароль или токен."; return; }
+    status.textContent = "";
+    button.disabled = true;
+    try {
+      var response = await fetch("/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(username ? { username: username, password: password } : { password: password })
+      });
+      if (!response.ok) { status.textContent = explain(response); return; }
+      var body = await response.json();
+      if (!body.access_token) { status.textContent = "Сервер не выдал сеанс."; return; }
+      enter(body);
+    } catch (error) {
+      status.textContent = "Сервер недоступен.";
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  init();
+})();
+</script>
+</body>
+</html>

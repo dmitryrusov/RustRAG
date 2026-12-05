@@ -16,6 +16,9 @@ use axum::response::{IntoResponse, Response};
 
 const BUNDLE: &[u8] = include_bytes!("../../data/webui.bundle.gz");
 
+/// The sign-in page, served at `GET /login`.
+const LOGIN: &str = include_str!("login.html");
+
 /// Runtime snippet injected into `index.html`/`workspace.html` at request time.
 ///
 /// The React bundle is a prebuilt artifact, so this is a server-injected control
@@ -58,6 +61,36 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
     } catch (error) { /* storage is blocked: nothing to carry over */ }
   });
 })();
+// The application shows its own welcome and sign-in screens at `#/welcome` and
+// `#/login`. They are replaced by the sign-in page of the server, which says
+// why a sign-in failed and works for a directory account. A return within a few
+// seconds means the application sent the person back at once: the loop stops
+// and its own screen stays.
+(function sendToSignIn() {
+  function leave() {
+    if (!/^#\/(welcome|login)(\/|\?|$)/.test(window.location.hash)) { return; }
+    var now = Date.now();
+    var last = 0;
+    try {
+      last = Number(window.sessionStorage.getItem("rustrag.login-redirect")) || 0;
+      window.sessionStorage.setItem("rustrag.login-redirect", String(now));
+    } catch (error) { last = 0; }
+    if (now - last < 4000) { return; }
+    window.location.replace("/login?next=" + encodeURIComponent(window.location.pathname));
+  }
+  leave();
+  window.addEventListener("hashchange", leave);
+  window.addEventListener("popstate", leave);
+  // The router moves with the history API, which raises no `hashchange`.
+  ["pushState", "replaceState"].forEach(function (name) {
+    var original = window.history[name];
+    window.history[name] = function () {
+      var result = original.apply(this, arguments);
+      window.setTimeout(leave, 0);
+      return result;
+    };
+  });
+})();
 (function () {
   var STORAGE_KEY = "rustrag.workspace";
   var selected = "";
@@ -97,6 +130,21 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
   }
   function buildSwitcher() {
     if (typeof window.fetch !== "function" || typeof document.createElement !== "function") { return; }
+    // One bar in the free middle of the page header: the corners hold the
+    // version, the repository link and the account menu of the application.
+    var bar = document.getElementById("rustrag-controls");
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = "rustrag-controls";
+      bar.style.position = "fixed";
+      bar.style.top = "7px";
+      bar.style.left = "calc(50% + 230px)";
+      bar.style.zIndex = "2147483647";
+      bar.style.display = "flex";
+      bar.style.alignItems = "center";
+      bar.style.gap = "8px";
+      document.body.appendChild(bar);
+    }
     if (!document.getElementById("rustrag-admin-link")) {
       var admin = document.createElement("a");
       admin.id = "rustrag-admin-link";
@@ -104,10 +152,7 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
       admin.textContent = "⚙";
       admin.title = "Настройки и пользователи";
       admin.setAttribute("aria-label", "Настройки и пользователи");
-      admin.style.position = "fixed";
-      admin.style.top = "8px";
-      admin.style.right = "120px";
-      admin.style.zIndex = "2147483647";
+      admin.style.flex = "none";
       admin.style.width = "26px";
       admin.style.height = "26px";
       admin.style.borderRadius = "13px";
@@ -119,7 +164,7 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
       admin.style.border = "1px solid #26304a";
       admin.style.textDecoration = "none";
       admin.style.fontSize = "15px";
-      document.body.appendChild(admin);
+      bar.appendChild(admin);
     }
     window.fetch("/workspaces").then(function (response) {
       if (!response.ok) { return null; }
@@ -144,10 +189,6 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
       if (names.length === 0) { return; }
       var select = document.createElement("select");
       select.setAttribute("aria-label", "Workspace");
-      select.style.position = "fixed";
-      select.style.top = "8px";
-      select.style.right = "8px";
-      select.style.zIndex = "2147483647";
       select.style.fontSize = "12px";
       select.style.padding = "2px 6px";
       select.style.opacity = "0.9";
@@ -170,7 +211,7 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
         } catch (error) { selected = select.value; }
         window.location.reload();
       });
-      document.body.appendChild(select);
+      bar.appendChild(select);
     }).catch(function () { return null; });
   }
   if (document.readyState === "loading") {
@@ -251,6 +292,7 @@ pub(super) fn router() -> axum::Router<super::AppState> {
     use axum::routing::get;
     axum::Router::new()
         .route("/", get(root))
+        .route("/login", get(login_page))
         .route("/workspace", get(workspace))
         .route("/workspace/", get(workspace))
         .route("/webui", get(legacy))
@@ -259,6 +301,17 @@ pub(super) fn router() -> axum::Router<super::AppState> {
         .route("/assets/{*path}", get(asset))
         .route("/favicon.png", get(favicon))
         .route("/simple", get(simple))
+}
+
+async fn login_page() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        LOGIN,
+    )
+        .into_response()
 }
 
 async fn root() -> Response {
@@ -384,6 +437,45 @@ mod tests {
             assert!(!text.contains("lightrag"), "{path} names another product");
         }
         assert!(!RUNTIME_CONFIG.to_lowercase().contains("lightrag"));
+    }
+
+    #[tokio::test]
+    async fn the_sign_in_page_is_served_and_posts_to_login() {
+        let response = login_page().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        for needle in [
+            "/login",
+            "/auth-status",
+            "RUSTRAG-API-TOKEN",
+            "ldap_enabled",
+            "Retry-After",
+            "type=\"password\"",
+        ] {
+            assert!(html.contains(needle), "missing {needle}");
+        }
+        assert!(!html.to_lowercase().contains("lightrag"));
+    }
+
+    #[test]
+    fn the_application_screens_lead_to_the_sign_in_page_and_the_bar_stays_in_the_header() {
+        assert!(RUNTIME_CONFIG.contains("sendToSignIn"));
+        assert!(
+            RUNTIME_CONFIG.contains("replaceState"),
+            "the router uses the history API"
+        );
+        assert!(RUNTIME_CONFIG.contains("window.location.replace(\"/login?next=\""));
+        // The two controls share one bar; neither is pinned to the corner any more.
+        assert!(RUNTIME_CONFIG.contains("rustrag-controls"));
+        assert!(!RUNTIME_CONFIG.contains("right = \"120px\""));
+        assert!(!RUNTIME_CONFIG.contains("select.style.position"));
     }
 
     #[test]
