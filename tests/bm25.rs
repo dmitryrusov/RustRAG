@@ -6,7 +6,7 @@
 //! hand-written miniature so every case is readable.
 
 use rustrag::bm25::{Analysis, Analyzer, Bm25Index, Bm25Params};
-use rustrag::edition::DocumentMeta;
+use rustrag::edition::{Date, DocumentMeta};
 use rustrag::{DictBuilder, LemmaDb, Lemmatizer};
 
 const LEGAL_TSV: &str = "\
@@ -276,4 +276,91 @@ fn duplicate_content_hash_is_not_indexed_twice() {
     assert!(index.add_document("a", &analysis, &meta).unwrap());
     assert!(!index.add_document("b", &analysis, &meta).unwrap());
     assert_eq!(index.len(), 1);
+}
+
+fn terms(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+#[test]
+fn the_top_hits_are_a_prefix_of_the_full_ranking() {
+    let mut index = Bm25Index::new(Bm25Params::default());
+    for number in 0..60 {
+        // Several documents share each term frequency, so ties are common.
+        let repeats = 1 + number % 4;
+        let mut words = vec!["alpha"; repeats];
+        words.extend(vec!["filler"; 3]);
+        index
+            .add(&format!("doc-{number:02}"), &terms(&words))
+            .unwrap();
+    }
+    let query = terms(&["alpha"]);
+    let full = index.search(&query, 100);
+    assert_eq!(full.len(), 60);
+    for top_k in [1, 2, 5, 17, 59, 60] {
+        assert_eq!(index.search(&query, top_k), full[..top_k], "top {top_k}");
+    }
+    assert!(full.windows(2).all(|pair| {
+        pair[0].score > pair[1].score
+            || (pair[0].score == pair[1].score && pair[0].doc_id < pair[1].doc_id)
+    }));
+}
+
+#[test]
+fn a_change_to_the_index_is_seen_by_the_next_dated_search() {
+    let date = Date::parse("2024-06-01").unwrap();
+    let meta = |from: &str, to: Option<&str>| DocumentMeta {
+        valid_from: Some(Date::parse(from).unwrap()),
+        valid_to: to.map(|value| Date::parse(value).unwrap()),
+        ..Default::default()
+    };
+    let analysis = |words: &[&str]| Analysis {
+        body: terms(words),
+        keywords: Vec::new(),
+    };
+    let mut index = Bm25Index::new(Bm25Params::default());
+    index
+        .add_document(
+            "old",
+            &analysis(&["rule", "text"]),
+            &meta("2010-01-01", None),
+        )
+        .unwrap();
+    index
+        .add_document(
+            "other",
+            &analysis(&["something", "else"]),
+            &meta("2010-01-01", None),
+        )
+        .unwrap();
+    let query = terms(&["rule"]);
+    let first = index.search_as_of(&query, 10, date);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].doc_id, "old");
+    // The same query again is answered from the cached view and agrees.
+    assert_eq!(index.search_as_of(&query, 10, date), first);
+
+    index
+        .set_window(
+            "old",
+            Some(Date::parse("2010-01-01").unwrap()),
+            Some(Date::parse("2020-01-01").unwrap()),
+        )
+        .unwrap();
+    assert!(index.search_as_of(&query, 10, date).is_empty());
+
+    index
+        .add_document(
+            "new",
+            &analysis(&["rule", "text"]),
+            &meta("2020-01-01", None),
+        )
+        .unwrap();
+    let after = index.search_as_of(&query, 10, date);
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].doc_id, "new");
+    // A date that still sees the old edition is unaffected by the new one.
+    let early = index.search_as_of(&query, 10, Date::parse("2015-01-01").unwrap());
+    assert_eq!(early.len(), 1);
+    assert_eq!(early[0].doc_id, "old");
 }

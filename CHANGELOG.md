@@ -308,6 +308,16 @@ All notable changes to RustRAG are documented here.
   `id = ANY(...)`). New index `rustrag_vectors (workspace, id)` for the
   workspaces that keep their vectors in PostgreSQL.
 
+### BM25
+
+- A search no longer does work and allocation proportional to the corpus for
+  what it does not touch: the visible set, the number of visible documents and
+  the average length come from a view cached per date (cleared by any change to
+  the index), scores of a query with few postings live in a hash map instead of
+  an array of one score per document, and only the best `top_k` documents are
+  ranked and get an id `String`. Scores and the order of equal scores are
+  unchanged.
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the

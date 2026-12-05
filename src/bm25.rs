@@ -46,6 +46,7 @@
 //! retrieval layer depends on for caching and for reproducible tests.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::edition::{Date, DocumentMeta};
 use crate::error::{Error, Result};
@@ -338,6 +339,73 @@ pub struct Bm25Index {
     hashes: HashMap<String, u32>,
     total_len: u64,
     params: Bm25Params,
+    /// What each searched date shows of the index; cleared by every change.
+    views: Mutex<HashMap<Option<Date>, Arc<View>>>,
+}
+
+/// Dates kept in [`Bm25Index::views`] before the cache starts over.
+const MAX_VIEWS: usize = 8;
+
+/// Query terms with this many times fewer postings than documents are scored
+/// in a hash map; more than that in an array of one score per document.
+const SPARSE_RATIO: usize = 8;
+
+/// The part of the index in force on one date, and the statistics BM25
+/// recomputes over it, so a query does not scan every document for them.
+struct View {
+    /// `None` when every document is visible.
+    visible: Option<Vec<bool>>,
+    /// Visible documents.
+    n: usize,
+    /// Average effective length of the visible documents.
+    avgdl: f64,
+}
+
+impl View {
+    fn sees(&self, doc: usize) -> bool {
+        self.visible.as_ref().is_none_or(|visible| visible[doc])
+    }
+}
+
+/// Scores of the documents a query touches. Both forms add in the same order,
+/// so they produce the same sums.
+enum Scores {
+    Dense(Vec<f64>),
+    Sparse(HashMap<u32, f64>),
+}
+
+impl Scores {
+    /// `postings` is the number of postings the query will walk.
+    fn new(documents: usize, postings: usize) -> Self {
+        if postings.saturating_mul(SPARSE_RATIO) < documents {
+            Self::Sparse(HashMap::with_capacity(postings))
+        } else {
+            Self::Dense(vec![0.0; documents])
+        }
+    }
+
+    fn add(&mut self, doc: usize, score: f64) {
+        match self {
+            Self::Dense(scores) => scores[doc] += score,
+            Self::Sparse(scores) => *scores.entry(doc as u32).or_insert(0.0) += score,
+        }
+    }
+
+    /// `(document, score)` of every document with a positive score.
+    fn positive(self) -> Vec<(usize, f64)> {
+        match self {
+            Self::Dense(scores) => scores
+                .into_iter()
+                .enumerate()
+                .filter(|(_, score)| *score > 0.0)
+                .collect(),
+            Self::Sparse(scores) => scores
+                .into_iter()
+                .filter(|(_, score)| *score > 0.0)
+                .map(|(doc, score)| (doc as usize, score))
+                .collect(),
+        }
+    }
 }
 
 impl Bm25Index {
@@ -352,7 +420,49 @@ impl Bm25Index {
             hashes: HashMap::new(),
             total_len: 0,
             params,
+            views: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Forget the cached views: the documents or their windows changed.
+    fn invalidate(&mut self) {
+        self.views
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
+    /// The view of `as_of`, built once per date until the index changes.
+    fn view(&self, as_of: Option<Date>) -> Arc<View> {
+        let lock = || self.views.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(view) = lock().get(&as_of) {
+            return view.clone();
+        }
+        let visible = as_of.map(|date| {
+            self.meta
+                .iter()
+                .map(|meta| meta.is_valid_on(date))
+                .collect::<Vec<bool>>()
+        });
+        let n = visible.as_ref().map_or(self.doc_ids.len(), |visible| {
+            visible.iter().filter(|keep| **keep).count()
+        });
+        let floor = self.params.min_len as f64;
+        let total: f64 = (0..self.doc_ids.len())
+            .filter(|&doc| visible.as_ref().is_none_or(|visible| visible[doc]))
+            .map(|doc| (self.doc_len[doc] as f64).max(floor))
+            .sum();
+        let view = Arc::new(View {
+            visible,
+            n,
+            avgdl: (total / n.max(1) as f64).max(f64::MIN_POSITIVE),
+        });
+        let mut views = lock();
+        if views.len() >= MAX_VIEWS {
+            views.clear();
+        }
+        views.insert(as_of, view.clone());
+        view
     }
 
     /// Number of indexed documents.
@@ -417,6 +527,7 @@ impl Bm25Index {
         analysis: &Analysis,
         meta: &DocumentMeta,
     ) -> Result<bool> {
+        self.invalidate();
         if self.doc_index.contains_key(doc_id) {
             return Err(Error::Message(format!("duplicate document id: {doc_id}")));
         }
@@ -469,6 +580,7 @@ impl Bm25Index {
     ///
     /// Returns [`Error::Message`] when `doc_id` is not in the index.
     pub fn extend_window(&mut self, doc_id: &str, meta: &DocumentMeta) -> Result<()> {
+        self.invalidate();
         let Some(&doc) = self.doc_index.get(doc_id) else {
             return Err(Error::Message(format!(
                 "unknown document id for window merge: {doc_id}"
@@ -505,6 +617,7 @@ impl Bm25Index {
         valid_from: Option<Date>,
         valid_to: Option<Date>,
     ) -> Result<()> {
+        self.invalidate();
         let Some(&doc) = self.doc_index.get(doc_id) else {
             return Err(Error::Message(format!(
                 "unknown document id for window update: {doc_id}"
@@ -566,23 +679,14 @@ impl Bm25Index {
         if self.doc_ids.is_empty() || top_k == 0 || query.is_empty() {
             return Vec::new();
         }
-        let visible: Vec<bool> = self
-            .meta
-            .iter()
-            .map(|meta| as_of.is_none_or(|date| meta.is_valid_on(date)))
-            .collect();
-        let n = visible.iter().filter(|keep| **keep).count();
+        let view = self.view(as_of);
+        let n = view.n;
         if n == 0 {
             return Vec::new();
         }
-
+        let avgdl = view.avgdl;
         let floor = self.params.min_len as f64;
         let effective = |doc: usize| (self.doc_len[doc] as f64).max(floor);
-        let total: f64 = (0..self.doc_ids.len())
-            .filter(|&doc| visible[doc])
-            .map(effective)
-            .sum();
-        let avgdl = (total / n as f64).max(f64::MIN_POSITIVE);
 
         // BTreeMap keeps the accumulation order deterministic; float addition is
         // not associative and the tie-break test depends on exact scores.
@@ -591,7 +695,13 @@ impl Bm25Index {
             *weights.entry(term.as_str()).or_insert(0.0) += *weight;
         }
 
-        let mut scores = vec![0.0f64; self.doc_ids.len()];
+        let walked: usize = weights
+            .iter()
+            .filter(|(_, weight)| **weight > 0.0)
+            .filter_map(|(term, _)| self.postings.get(*term))
+            .map(Vec::len)
+            .sum();
+        let mut scores = Scores::new(self.doc_ids.len(), walked);
         for (term, weight) in weights {
             if weight <= 0.0 {
                 continue;
@@ -599,17 +709,20 @@ impl Bm25Index {
             let Some(postings) = self.postings.get(term) else {
                 continue;
             };
-            let df = postings
-                .iter()
-                .filter(|posting| visible[posting.doc as usize])
-                .count();
+            let df = match &view.visible {
+                None => postings.len(),
+                Some(_) => postings
+                    .iter()
+                    .filter(|posting| view.sees(posting.doc as usize))
+                    .count(),
+            };
             if df == 0 {
                 continue;
             }
             let idf = Self::idf_with(n, df);
             for posting in postings {
                 let doc = posting.doc as usize;
-                if !visible[doc] {
+                if !view.sees(doc) {
                     continue;
                 }
                 let mut score = 0.0;
@@ -623,26 +736,66 @@ impl Bm25Index {
                 if posting.kw {
                     score += idf * self.params.keyword_boost;
                 }
-                scores[doc] += score * weight;
+                scores.add(doc, score * weight);
             }
         }
 
-        let mut hits: Vec<Hit> = scores
+        // Best score first, then document id. Only the best `top_k` are sorted
+        // and only they get a `String`.
+        let best_first = |a: &(usize, f64), b: &(usize, f64)| {
+            b.1.partial_cmp(&a.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| self.doc_ids[a.0].cmp(&self.doc_ids[b.0]))
+        };
+        let mut matches = scores.positive();
+        if matches.len() > top_k {
+            matches.select_nth_unstable_by(top_k - 1, best_first);
+            matches.truncate(top_k);
+        }
+        matches.sort_by(best_first);
+        matches
             .into_iter()
-            .enumerate()
-            .filter(|(_, score)| *score > 0.0)
             .map(|(doc, score)| Hit {
                 doc_id: self.doc_ids[doc].clone(),
                 score,
             })
-            .collect();
-        hits.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.doc_id.cmp(&b.doc_id))
-        });
-        hits.truncate(top_k);
-        hits
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A query that walks few postings and one that walks many sum the same
+    /// scores in the same order, so the form of the accumulator changes nothing.
+    #[test]
+    fn dense_and_sparse_scores_agree() {
+        let adds = [
+            (3usize, 0.1f64),
+            (7, 0.2),
+            (3, 0.30000000000000004),
+            (9, 1e-9),
+            (7, 0.7),
+        ];
+        let mut dense = Scores::Dense(vec![0.0; 10]);
+        let mut sparse = Scores::Sparse(HashMap::new());
+        for (doc, score) in adds {
+            dense.add(doc, score);
+            sparse.add(doc, score);
+        }
+        let mut dense = dense.positive();
+        let mut sparse = sparse.positive();
+        dense.sort_by_key(|(doc, _)| *doc);
+        sparse.sort_by_key(|(doc, _)| *doc);
+        assert_eq!(dense, sparse);
+        assert_eq!(dense.len(), 3);
+    }
+
+    #[test]
+    fn the_form_follows_the_number_of_postings() {
+        assert!(matches!(Scores::new(1000, 10), Scores::Sparse(_)));
+        assert!(matches!(Scores::new(1000, 200), Scores::Dense(_)));
+        assert!(matches!(Scores::new(0, 0), Scores::Dense(_)));
     }
 }
