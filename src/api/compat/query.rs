@@ -28,6 +28,7 @@ use crate::context::{build_context, ContextOptions};
 use crate::edition::Date;
 use crate::json::tokenizer_for;
 use crate::pipeline::LocalEmbedder;
+use crate::retrieval::fuse::fuse_keyword_hits;
 use crate::retrieval::select::{ChunkSource, RetrievedChunk};
 use crate::retrieval::{RetrievalMode, RetrievalOptions, RetrievalQuery, RetrievalResult};
 use crate::store::Workspace;
@@ -720,7 +721,7 @@ fn prepare_retrieval(
         .unwrap_or(defaults.chunk_top_k)
         .clamp(1, 200);
     let hits = workspace.search_bm25(&analysis, chunk_top_k, as_of);
-    let fallback_chunks: Vec<RetrievedChunk> = hits
+    let keyword_chunks: Vec<RetrievedChunk> = hits
         .into_iter()
         .map(|hit| RetrievedChunk {
             chunk: hit.chunk.to_chunk(),
@@ -731,7 +732,7 @@ fn prepare_retrieval(
         mode,
         entities: Vec::new(),
         relations: Vec::new(),
-        chunks: fallback_chunks,
+        chunks: keyword_chunks.clone(),
         tracking: BTreeMap::new(),
     };
     let workspace_binding = workspace
@@ -776,6 +777,11 @@ fn prepare_retrieval(
         let retrieved = workspace.retrieve_snapshot(&snapshot, &options, &retrieval_query);
         if !retrieved.is_empty() {
             result = retrieved;
+            // Only the modes that read chunks by similarity: `local` and
+            // `global` take theirs from the graph by design.
+            if defaults.hybrid_search && matches!(mode, RetrievalMode::Mix | RetrievalMode::Naive) {
+                fuse_keyword_hits(&mut result, keyword_chunks);
+            }
         }
     }
     Ok(RetrievalPlan {

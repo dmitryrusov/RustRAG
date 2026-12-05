@@ -34,6 +34,10 @@ pub struct QueryDefaults {
     /// Part of that budget for relation descriptions. What is left of the total
     /// goes to chunks, the evidence itself (table rows included).
     pub max_relation_tokens: usize,
+    /// Merge the BM25 chunks with the vector ones (`mix` and `naive`), so an
+    /// exact designation or a table value is found even when the embedding
+    /// misses it.
+    pub hybrid_search: bool,
 }
 
 impl Default for QueryDefaults {
@@ -46,6 +50,7 @@ impl Default for QueryDefaults {
             max_total_tokens: 12_000,
             max_entity_tokens: 1500,
             max_relation_tokens: 2500,
+            hybrid_search: true,
         }
     }
 }
@@ -185,6 +190,7 @@ mod tests {
                 max_total_tokens: 8192,
                 max_entity_tokens: 1000,
                 max_relation_tokens: 1500,
+                hybrid_search: false,
             },
         };
         store.update(settings.clone()).unwrap();
@@ -216,6 +222,7 @@ mod tests {
         let old: Settings = serde_json::from_str(r#"{"query":{"mode":"mix","top_k":40}}"#).unwrap();
         assert_eq!(old.query.max_total_tokens, 12_000);
         assert_eq!(old.query.max_entity_tokens, 1500);
+        assert!(old.query.hybrid_search, "on unless a file turned it off");
     }
 
     #[test]

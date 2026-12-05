@@ -143,6 +143,11 @@
         <input id="max-entity-tokens" type="number" min="64" max="100000"/>
         <label for="max-relation-tokens">max_relation_tokens (связи в контексте)</label>
         <input id="max-relation-tokens" type="number" min="64" max="100000"/>
+        <label for="hybrid-search">Гибридный поиск (BM25 + векторы, режимы mix и naive)</label>
+        <select id="hybrid-search">
+          <option value="true">включён: точные обозначения и значения ячеек находятся лексически</option>
+          <option value="false">выключен: только векторы</option>
+        </select>
         <div class="actions">
           <button class="primary" id="save-settings">Сохранить</button>
           <span class="status" id="settings-status"></span>
@@ -243,6 +248,7 @@
     el("max-total-tokens").value = settings.query.max_total_tokens;
     el("max-entity-tokens").value = settings.query.max_entity_tokens;
     el("max-relation-tokens").value = settings.query.max_relation_tokens;
+    el("hybrid-search").value = String(settings.query.hybrid_search);
   }
 
   function renderUsers(users) {
@@ -306,7 +312,8 @@
           threshold: Number(el("threshold").value),
           max_total_tokens: Number(el("max-total-tokens").value),
           max_entity_tokens: Number(el("max-entity-tokens").value),
-          max_relation_tokens: Number(el("max-relation-tokens").value)
+          max_relation_tokens: Number(el("max-relation-tokens").value),
+          hybrid_search: el("hybrid-search").value === "true"
         }
       };
       await api("/settings", {

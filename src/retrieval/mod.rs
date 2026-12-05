@@ -29,6 +29,7 @@
 //! branch returns nothing, exactly like a failed embedding lookup.
 
 pub mod fixture;
+pub mod fuse;
 pub mod graph;
 pub mod select;
 pub mod truncate;

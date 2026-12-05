@@ -277,6 +277,17 @@ All notable changes to RustRAG are documented here.
   that crowd the chunks out. A settings file written before the fields existed
   keeps working. The LLM service runs 4 slots of 16384 tokens.
 
+### Hybrid search
+
+- A query in the `mix` or `naive` mode merges the BM25 chunks with the vector
+  ones by reciprocal rank fusion (`Σ 1 / (60 + rank)`). The embedding misses a
+  rare exact token, such as a designation (`mpe`, `N80`) or a number from a
+  table cell (`52,1`), and BM25 finds it; the list keeps its length, so the
+  prompt does not grow. Before, the BM25 result was dropped as soon as the
+  workspace had vectors. The admin page has a switch (`hybrid_search`, on by
+  default); `local` and `global` read their chunks from the graph and are not
+  changed. Retrieval itself (`retrieve`, golden tests) is untouched.
+
 ### Web page
 
 - A workspace saved in the browser that no longer exists is forgotten. The page
