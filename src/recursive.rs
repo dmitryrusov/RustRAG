@@ -141,6 +141,9 @@ pub struct RecursiveOptions {
     pub chunk_overlap_token_size: i64,
     /// Cascade, or `None` for [`LANGCHAIN_SEPARATORS`].
     pub separators: Option<Vec<String>>,
+    /// Never cut inside a word. A word longer than the size becomes one
+    /// oversized chunk. Off only to reproduce the reference chunker.
+    pub respect_words: bool,
 }
 
 impl Default for RecursiveOptions {
@@ -149,6 +152,7 @@ impl Default for RecursiveOptions {
             chunk_token_size: 1200,
             chunk_overlap_token_size: 100,
             separators: None,
+            respect_words: true,
         }
     }
 }
@@ -207,6 +211,7 @@ pub fn chunk_recursive(
             chunk_overlap: overlap,
             keep: KeepSeparator::Start,
             strip: true,
+            words: opts.respect_words,
         },
         tok,
         None,
@@ -305,6 +310,7 @@ mod tests {
             chunk_token_size: 6,
             chunk_overlap_token_size: 0,
             separators: cascade_by_name("ru"),
+            respect_words: true,
         };
         let chunks = chunk_recursive(&RateBpe::SPEC, &doc, &opts).unwrap();
         assert!(!chunks.is_empty());

@@ -234,3 +234,146 @@ fn normalization_is_idempotent_on_keys() {
         assert_eq!(once, twice, "key normalization is not idempotent");
     }
 }
+
+fn word_text(rng: &mut Rng, words: usize) -> String {
+    const LETTERS: &[char] = &[
+        'а', 'б', 'в', 'г', 'д', 'е', 'ж', 'з', 'и', 'к', 'л', 'м', 'н', 'о', 'п', 'р', 'с', 'т',
+        'у', 'ф', 'х', 'ц', 'ч', 'ш', 'ы', 'ь', 'э', 'ю', 'я', 'a', 'e', 'o', '1', '7',
+    ];
+    const GAPS: &[&str] = &[" ", " ", " ", "\n", ", ", ". ", "; ", " - "];
+    let mut out = String::new();
+    for _ in 0..words {
+        for _ in 0..rng.range(1, 16) {
+            out.push(LETTERS[rng.below(LETTERS.len())]);
+        }
+        out.push_str(GAPS[rng.below(GAPS.len())]);
+    }
+    out
+}
+
+fn assert_no_cut_inside_a_word(doc: &Doc, chunks: &[rustrag::Chunk], what: &str) {
+    let chars = doc.all();
+    for chunk in chunks {
+        let Some((start, end)) = chunk.source_span else {
+            continue;
+        };
+        for edge in [start, end] {
+            if edge > 0 && edge < chars.len() {
+                assert!(
+                    !(chars[edge - 1].is_alphanumeric() && chars[edge].is_alphanumeric()),
+                    "{what}: a chunk edge at {edge} is inside a word: ...{}|{}...",
+                    doc.string(edge.saturating_sub(12), edge),
+                    doc.string(edge, (edge + 12).min(chars.len()))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn chunks_never_start_or_end_inside_a_word() {
+    let mut rng = Rng::new(0xC0FF_EE10);
+    for case in 0..160 {
+        let words = rng.range(5, 120);
+        let text = word_text(&mut rng, words);
+        let size = rng.range(2, 40) as i64;
+        let overlap = rng.range(0, size as usize - 1) as i64;
+        let doc = Doc::new(&text);
+
+        let fixed = chunk_fixed(
+            &RateBpe::SPEC,
+            &doc,
+            &FixedOptions {
+                chunk_token_size: size,
+                chunk_overlap_token_size: overlap,
+                emit_source_span: true,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("case {case}: {e}"));
+        assert_span_contract(&doc, &fixed);
+        assert_no_cut_inside_a_word(&doc, &fixed, &format!("f case {case} size={size}"));
+        if overlap == 0 {
+            let mut covered = vec![false; doc.len()];
+            for (s, e) in fixed.iter().filter_map(|c| c.source_span) {
+                for slot in covered.iter_mut().take(e).skip(s) {
+                    *slot = true;
+                }
+            }
+            for pos in non_space_positions(&doc) {
+                assert!(covered[pos], "f case {case}: character {pos} not covered");
+            }
+        }
+
+        for cascade in [None, rustrag::recursive::cascade_by_name("ru")] {
+            let recursive = chunk_recursive(
+                &RateBpe::SPEC,
+                &doc,
+                &RecursiveOptions {
+                    chunk_token_size: size,
+                    chunk_overlap_token_size: overlap,
+                    separators: cascade.clone(),
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("case {case}: {e}"));
+            assert_no_cut_inside_a_word(
+                &doc,
+                &recursive,
+                &format!("r case {case} size={size} cascade={cascade:?}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_word_longer_than_the_window_is_one_oversized_chunk() {
+    let text = format!("до {} после", "н".repeat(400));
+    let doc = Doc::new(&text);
+    let fixed = chunk_fixed(
+        &RateBpe::SPEC,
+        &doc,
+        &FixedOptions {
+            chunk_token_size: 20,
+            chunk_overlap_token_size: 0,
+            emit_source_span: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_no_cut_inside_a_word(&doc, &fixed, "f");
+    assert!(fixed.iter().any(|c| c.content.contains(&"н".repeat(400))));
+
+    let recursive = chunk_recursive(
+        &RateBpe::SPEC,
+        &doc,
+        &RecursiveOptions {
+            chunk_token_size: 20,
+            chunk_overlap_token_size: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_no_cut_inside_a_word(&doc, &recursive, "r");
+    assert!(recursive
+        .iter()
+        .any(|c| c.content.contains(&"н".repeat(400))));
+}
+
+#[test]
+fn the_reference_behaviour_stays_available() {
+    let text = "н".repeat(400);
+    let doc = Doc::new(&text);
+    let chunks = chunk_fixed(
+        &RateBpe::SPEC,
+        &doc,
+        &FixedOptions {
+            chunk_token_size: 20,
+            chunk_overlap_token_size: 0,
+            respect_words: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(chunks.len() > 1, "without the rule one word is cut");
+}

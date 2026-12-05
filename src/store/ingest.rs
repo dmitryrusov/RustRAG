@@ -83,6 +83,7 @@ pub fn chunk_document(
                 chunk_token_size: options.size,
                 chunk_overlap_token_size: options.overlap,
                 separators: cascade_by_name(&options.cascade),
+                respect_words: true,
             },
         )?
     };

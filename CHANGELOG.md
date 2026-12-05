@@ -264,6 +264,19 @@ All notable changes to RustRAG are documented here.
   number. Stored ordinals need no migration. A Qdrant scroll page holds 1024
   points with vectors or 4096 payloads (was 256).
 
+### Chunking
+
+- A chunk never starts or ends inside a word. The fixed-window strategy (`f`)
+  used to cut at an arbitrary token position (85 of 96 chunks of a Russian test
+  text began or ended in the middle of a word); the recursive strategy (`r`)
+  fell back to single characters when a segment had no separator left. Both now
+  move the edges to word boundaries, and the character level splits into whole
+  words. A word longer than the window becomes one oversized chunk. Numbers and
+  compound words (`0,95`, `7.11-2004`, `кто-то`) stay whole, and scripts written
+  without spaces (Chinese, Japanese, Thai) still split per character. The option
+  `respect_words` (library) and the job field `allow_word_cuts` (golden-file
+  comparison with the reference chunkers) restore the old behaviour.
+
 ### Indexing
 
 - Adding a document no longer scans the whole workspace: the chunks of a

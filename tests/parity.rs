@@ -45,8 +45,10 @@ fn chunkers_match_python_golden_files() {
 
     for (idx, (job_line, expected_line)) in job_lines.iter().zip(expected_lines.iter()).enumerate()
     {
-        let job: Job = serde_json::from_str(job_line)
+        let mut job: Job = serde_json::from_str(job_line)
             .unwrap_or_else(|e| panic!("job {idx} is not valid JSON: {e}"));
+        // The reference chunkers cut inside words; RustRAG does not, unless asked.
+        job.allow_word_cuts = true;
         let expected: serde_json::Value = serde_json::from_str(expected_line)
             .unwrap_or_else(|e| panic!("expectation {idx} is not valid JSON: {e}"));
 
@@ -129,6 +131,7 @@ fn envelope_shape_is_stable() {
         split_by_character: None,
         split_by_character_only: false,
         vocab: None,
+        allow_word_cuts: false,
     };
     let response = run_job_envelope(&job);
     let value = serde_json::to_value(&response).unwrap();

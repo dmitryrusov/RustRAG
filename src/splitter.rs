@@ -87,9 +87,16 @@ pub(crate) fn split_with_spans(
     end: usize,
     sep: &[char],
     keep: KeepSeparator,
+    words: bool,
 ) -> Vec<(usize, usize)> {
     if sep.is_empty() {
-        return (start..end).map(|i| (i, i + 1)).collect();
+        // The last resort of every cascade. With `words` the pieces are whole
+        // words and single other characters, so a merge can never cut a word.
+        return if words {
+            crate::words::token_ranges(doc.all(), start, end)
+        } else {
+            (start..end).map(|i| (i, i + 1)).collect()
+        };
     }
 
     let matches = find_all_in(doc, start, end, sep);
@@ -199,6 +206,8 @@ pub(crate) struct SplitCfg {
     pub keep: KeepSeparator,
     /// Strip surrounding whitespace from joined pieces.
     pub strip: bool,
+    /// Never cut inside a word: the character level splits into whole words.
+    pub words: bool,
 }
 
 /// Mirror of `_merge_splits_with_spans`, returning joined pieces with offsets.
@@ -283,7 +292,7 @@ pub(crate) fn split_text(
             }
         }
 
-        splits = split_with_spans(doc, start, end, &separator, keep);
+        splits = split_with_spans(doc, start, end, &separator, keep, cfg.words);
 
         if !new_separators.is_empty()
             && splits.len() == 1
@@ -354,14 +363,14 @@ mod tests {
     #[test]
     fn start_keeps_separator_with_next_piece() {
         let doc = Doc::new("a\n\nb");
-        let pieces = split_with_spans(&doc, 0, 4, &['\n', '\n'], KeepSeparator::Start);
+        let pieces = split_with_spans(&doc, 0, 4, &['\n', '\n'], KeepSeparator::Start, false);
         assert_eq!(pieces, vec![(0, 1), (1, 4)]);
     }
 
     #[test]
     fn end_keeps_separator_with_previous_piece() {
         let doc = Doc::new("a\n\nb");
-        let pieces = split_with_spans(&doc, 0, 4, &['\n', '\n'], KeepSeparator::End);
+        let pieces = split_with_spans(&doc, 0, 4, &['\n', '\n'], KeepSeparator::End, false);
         assert_eq!(pieces, vec![(0, 3), (3, 4)]);
     }
 
@@ -369,7 +378,7 @@ mod tests {
     fn merge_respects_overlap() {
         let doc = Doc::new("aa bb cc dd ee");
         let splits: Vec<(usize, usize)> =
-            split_with_spans(&doc, 0, doc.len(), &[' '], KeepSeparator::Start);
+            split_with_spans(&doc, 0, doc.len(), &[' '], KeepSeparator::Start, false);
         assert_eq!(splits.len(), 5);
         let merged = merge_splits(
             &doc,
@@ -380,6 +389,7 @@ mod tests {
                 chunk_overlap: 2,
                 keep: KeepSeparator::Start,
                 strip: true,
+                words: false,
             },
             &CharCount,
         );

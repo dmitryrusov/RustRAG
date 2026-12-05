@@ -81,6 +81,7 @@
 //!         chunk_token_size: 8,
 //!         chunk_overlap_token_size: 0,
 //!         separators: rustrag::recursive::cascade_by_name("rustrag"),
+//!         respect_words: true,
 //!     },
 //! )
 //! .expect("chunking cannot fail for valid options");
@@ -156,6 +157,7 @@ pub mod text;
 pub mod tiktoken;
 pub mod tokenizer;
 pub mod vlm;
+mod words;
 
 pub use bm25::{Analysis, Analyzer, Bm25Index, Bm25Params, Hit};
 pub use chunk::{chunk_fixed, Chunk, FixedOptions};

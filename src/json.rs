@@ -42,6 +42,10 @@ pub struct Job {
     /// Vocabulary file for `profile = "tiktoken"`.
     #[serde(default)]
     pub vocab: Option<String>,
+    /// Allow a cut inside a word, as the reference chunkers do. Off by default:
+    /// only the golden-file comparison with the reference needs it.
+    #[serde(default)]
+    pub allow_word_cuts: bool,
 }
 
 /// `_source_span` as emitted by the Python chunkers.
@@ -137,6 +141,7 @@ pub fn run_job(job: &Job) -> Result<Vec<ChunkJson>> {
                 split_by_character: job.split_by_character.as_ref().map(|s| s.chars().collect()),
                 split_by_character_only: job.split_by_character_only,
                 emit_source_span: job.emit_source_span,
+                respect_words: !job.allow_word_cuts,
             },
         )?,
         "r" | "recursive" => chunk_recursive(
@@ -146,6 +151,7 @@ pub fn run_job(job: &Job) -> Result<Vec<ChunkJson>> {
                 chunk_token_size: job.size,
                 chunk_overlap_token_size: job.overlap,
                 separators: job.separators.clone(),
+                respect_words: !job.allow_word_cuts,
             },
         )?,
         other => {

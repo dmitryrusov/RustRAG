@@ -42,6 +42,9 @@ pub struct FixedOptions {
     pub split_by_character_only: bool,
     /// Emit `source_span` for every chunk.
     pub emit_source_span: bool,
+    /// Never start or end a window inside a word. A word longer than the
+    /// window becomes one oversized chunk. Off only to reproduce the reference.
+    pub respect_words: bool,
 }
 
 impl Default for FixedOptions {
@@ -52,6 +55,7 @@ impl Default for FixedOptions {
             split_by_character: None,
             split_by_character_only: false,
             emit_source_span: false,
+            respect_words: true,
         }
     }
 }
@@ -99,6 +103,7 @@ pub fn chunk_fixed(tok: &dyn Tokenizer, doc: &Doc, opts: &FixedOptions) -> Resul
                     seg_end,
                     opts.chunk_token_size,
                     opts.chunk_overlap_token_size,
+                    opts.respect_words,
                 )? {
                     pieces.push((span.tokens, span.start, span.end));
                 }
@@ -112,6 +117,7 @@ pub fn chunk_fixed(tok: &dyn Tokenizer, doc: &Doc, opts: &FixedOptions) -> Resul
                 doc.len(),
                 opts.chunk_token_size,
                 opts.chunk_overlap_token_size,
+                opts.respect_words,
             )? {
                 pieces.push((span.tokens, span.start, span.end));
             }
@@ -155,6 +161,7 @@ fn token_windows(
     end: usize,
     chunk_token_size: i64,
     chunk_overlap_token_size: i64,
+    respect_words: bool,
 ) -> Result<Vec<Span>> {
     if chunk_overlap_token_size >= chunk_token_size {
         return Err(Error::OverlapNotLessThanSize {
@@ -182,14 +189,71 @@ fn token_windows(
             },
             other => other,
         })?;
-    Ok(spans
+    let spans: Vec<Span> = spans
         .into_iter()
         .map(|s| Span {
             start: s.start + start,
             end: s.end + start,
             tokens: s.tokens,
         })
-        .collect())
+        .collect();
+    if respect_words {
+        Ok(snap_to_words(tok, doc, start, end, size, spans))
+    } else {
+        Ok(spans)
+    }
+}
+
+/// Move the edges of token windows to word boundaries.
+///
+/// A window end moves back to the nearest boundary (forward when the window
+/// lies inside one word, which then makes an oversized chunk); a window start
+/// moves forward, but never past the end of the previous window, so nothing is
+/// left uncovered. A window that the previous one now covers is dropped. The
+/// token count is recomputed, and an end is pulled back further while the
+/// window no longer fits `max_tokens`.
+fn snap_to_words(
+    tok: &dyn Tokenizer,
+    doc: &Doc,
+    lo: usize,
+    hi: usize,
+    max_tokens: usize,
+    spans: Vec<Span>,
+) -> Vec<Span> {
+    let chars = doc.all();
+    let count = spans.len();
+    let mut out: Vec<Span> = Vec::with_capacity(count);
+    for (index, span) in spans.into_iter().enumerate() {
+        let previous_end = out.last().map(|s: &Span| s.end);
+        let start = match previous_end {
+            None => lo,
+            Some(previous) => {
+                crate::words::boundary_at_or_after(chars, span.start, lo, hi).min(previous)
+            }
+        };
+        let mut end = if index + 1 == count {
+            hi
+        } else {
+            crate::words::boundary_at_or_before(chars, span.end, start, lo, hi)
+                .unwrap_or_else(|| crate::words::boundary_at_or_after(chars, span.end, lo, hi))
+        };
+        let floor = previous_end.unwrap_or(lo);
+        let mut tokens = tok.count(&chars[start..end]);
+        while index + 1 != count && tokens > max_tokens && end > floor + 1 {
+            match crate::words::boundary_at_or_before(chars, end - 1, start.max(floor), lo, hi) {
+                Some(shorter) if shorter > floor => {
+                    end = shorter;
+                    tokens = tok.count(&chars[start..end]);
+                }
+                _ => break,
+            }
+        }
+        if previous_end.is_some_and(|previous| end <= previous) {
+            continue;
+        }
+        out.push(Span { start, end, tokens });
+    }
+    out
 }
 
 /// Trimmed source span, or `None` when nothing remains.
@@ -245,6 +309,7 @@ mod tests {
             split_by_character: Some(vec![',', ',']),
             split_by_character_only: true,
             emit_source_span: false,
+            respect_words: true,
         };
         assert!(matches!(
             chunk_fixed(&RateBpe::SPEC, &doc, &opts),

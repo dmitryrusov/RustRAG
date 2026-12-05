@@ -344,6 +344,7 @@ fn cmd_chunk(args: ChunkArgs) -> Result<()> {
         split_by_character: args.split_by_character,
         split_by_character_only: args.split_by_character_only,
         vocab: Some(args.vocab),
+        allow_word_cuts: false,
     };
     let chunks: Vec<ChunkJson> = run_job(&job)?;
     let body = serde_json::to_string(&chunks)?;
