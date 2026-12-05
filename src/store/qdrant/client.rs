@@ -5,18 +5,17 @@
 //! point id is a UUID derived from `kind` and the logical id, because Qdrant
 //! accepts only UUIDs and unsigned integers as point ids.
 //!
-//! A save reconciles the collection with the workspace: it reads the stored
-//! payloads, then upserts new or changed points and deletes points whose logical
-//! id disappeared. Unchanged points are not rewritten, so a no-op save issues no
-//! mutating request. Qdrant still has no transaction across points, so a reader
-//! can observe a partial update; the record store stays the source of truth for
-//! the next save.
+//! A save sends only the difference: deleted points, changed windows and new or
+//! changed points (see `QdrantStore::save`). Unchanged points are not rewritten,
+//! so a no-op save issues no request. Qdrant still has no transaction across
+//! points, so a reader can observe a partial update; the record store stays the
+//! source of truth for the next save.
 //!
-//! A point whose insertion order changed (for example after a document in the
-//! middle was deleted) is re-upserted with its vector: Qdrant can update a
+//! `ord` only has to increase along the workspace list (see
+//! `store::ordinals`), so deleting a document moves no other point. A point
+//! that must move anyway is re-upserted with its vector: Qdrant can update a
 //! payload only for a whole point set, so a per-point `ord` move would be one
-//! request per point. Re-upserting a moved point is cheaper than that and still
-//! leaves every unmoved point untouched.
+//! request per point.
 //!
 //! The payload also carries the validity window of the record behind the point
 //! (`valid_from`/`valid_to`, packed `YYYYMMDD`), so an approximate search can
@@ -26,7 +25,7 @@
 //! distinct window, without the vectors.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
@@ -37,9 +36,15 @@ use crate::edition::Date;
 use crate::error::{Error, Result};
 use crate::ids::md5_hex;
 use crate::store::records::{VectorKind, VectorRecord, Window};
+use crate::store::vector_ledger::StoredPoint;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const BATCH: usize = 256;
+/// Points per scroll page with vectors (a 1024-dimension point is about 10 KB
+/// of JSON).
+const SCROLL_PAGE: usize = 1024;
+/// Points per scroll page of payloads only.
+const STATE_PAGE: usize = 4096;
 /// HNSW beam width of a candidate search, as a multiple of its limit.
 ///
 /// With Qdrant's default (`ef = limit`) a kind-filtered search on the GOST
@@ -91,7 +96,7 @@ pub(super) fn spawn(
 /// Commands accepted by the writer thread.
 pub(super) enum Command {
     /// Read every point.
-    Load(std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>),
+    Load(std::sync::mpsc::Sender<Result<LoadedVectors>>),
     /// Read only the points whose payload `id` is listed.
     LoadFiltered(
         Vec<String>,
@@ -113,14 +118,13 @@ pub(super) enum Command {
         usize,
         std::sync::mpsc::Sender<Result<Vec<VectorRecord>>>,
     ),
-    /// Replace every point; the windows are parallel to the vectors; `None`
-    /// means the workspace has no vectors.
-    Save(
-        Vec<VectorRecord>,
-        Vec<Window>,
-        Option<usize>,
-        std::sync::mpsc::Sender<Result<()>>,
-    ),
+    /// Read the payload of every workspace point, without vectors.
+    States(std::sync::mpsc::Sender<Result<Vec<PointState>>>),
+    /// Write one save's difference; the reply is `false` when the collection
+    /// does not hold the expected number of points and nothing was written.
+    Apply(Box<ApplyRequest>, std::sync::mpsc::Sender<Result<bool>>),
+    /// Delete every workspace point, keeping the collection.
+    Clear(std::sync::mpsc::Sender<Result<()>>),
     /// Write the windows of existing points without touching their vectors;
     /// the reply is the number of points updated.
     SyncWindows(
@@ -162,9 +166,33 @@ impl Client {
         format!("/collections/{}{suffix}", self.collection)
     }
 
-    async fn load(&self) -> Result<Vec<VectorRecord>> {
-        let points = self.scroll(None).await?;
-        Ok(points.into_iter().map(|(_, record)| record).collect())
+    /// Every point, in `ord` order, with the stored `ord` and window of each
+    /// when every point has them in increasing order.
+    async fn load(&self) -> Result<LoadedVectors> {
+        let values = self.scroll_values(None).await?;
+        let mut points = Vec::with_capacity(values.len());
+        let mut trackable = true;
+        for (index, value) in values.iter().enumerate() {
+            let payload = value.get("payload").unwrap_or(&Value::Null);
+            trackable &= payload.get("ord").and_then(Value::as_u64).is_some()
+                && payload.get("rustrag").and_then(Value::as_bool) == Some(true);
+            let (ord, record) = decode_point(value, index as u64)?;
+            points.push((ord, record, payload_window(payload)));
+        }
+        points.sort_by_key(|(ord, _, _)| *ord);
+        let stored = trackable.then(|| {
+            points
+                .iter()
+                .map(|(ord, _, window)| StoredPoint {
+                    ord: *ord,
+                    window: *window,
+                })
+                .collect()
+        });
+        Ok(LoadedVectors {
+            records: points.into_iter().map(|(_, record, _)| record).collect(),
+            stored,
+        })
     }
 
     /// Load only points whose payload `id` is in `ids`.
@@ -188,11 +216,15 @@ impl Client {
     }
 
     async fn scroll(&self, filter: Option<Value>) -> Result<Vec<(u64, VectorRecord)>> {
+        decode_points(&self.scroll_values(filter).await?)
+    }
+
+    async fn scroll_values(&self, filter: Option<Value>) -> Result<Vec<Value>> {
         let mut points = Vec::new();
         let mut offset: Option<Value> = None;
         loop {
             let mut body = json!({
-                "limit": 256,
+                "limit": SCROLL_PAGE,
                 "with_payload": true,
                 "with_vector": true
             });
@@ -227,7 +259,7 @@ impl Client {
                 None => break,
             }
         }
-        decode_points(&points)
+        Ok(points)
     }
 
     /// Approximate top candidates as payload-only hits.
@@ -379,87 +411,27 @@ impl Client {
         Ok(scored.into_iter().map(|(_, record)| record).collect())
     }
 
-    async fn save(
-        &self,
-        vectors: &[VectorRecord],
-        windows: &[Window],
-        dimension: Option<usize>,
-    ) -> Result<()> {
-        if windows.len() != vectors.len() {
-            return Err(Error::Message(format!(
-                "qdrant: {} windows for {} vectors",
-                windows.len(),
-                vectors.len()
-            )));
-        }
-        let actual = vectors.first().map(|record| record.vector.len());
-        if let Some(size) = dimension {
-            if actual.is_some_and(|actual| actual != size) {
-                return Err(Error::Message(format!(
-                    "qdrant: workspace vectors have dimension {}, collection expects {size}",
-                    actual.unwrap_or(0)
-                )));
+    /// Write one save's difference.
+    ///
+    /// With `expect_count` the collection must hold exactly that many
+    /// workspace points first; otherwise nothing is written and the result is
+    /// `false`, and the caller compares the whole collection instead.
+    async fn apply(&self, request: &ApplyRequest) -> Result<bool> {
+        if let Some(expected) = request.expect_count {
+            if self.count().await? != expected {
+                return Ok(false);
             }
         }
-        let Some(size) = actual else {
-            // No vectors: drop stale points, but keep the collection and its
-            // dimension so a re-embedding does not need to recreate it.
-            if self.collection_exists().await? {
-                self.delete_points().await?;
-            }
-            return Ok(());
-        };
-        if vectors.iter().any(|record| record.vector.len() != size) {
-            return Err(Error::Message(
-                "qdrant: workspace vectors have mixed dimensions".into(),
-            ));
+        if !request.upserts.is_empty() {
+            self.ensure_collection(request.size).await?;
         }
-        self.ensure_collection(size).await?;
-
-        let current = self.scroll_states().await?;
-        let mut existing: HashMap<(String, String), PointState> =
-            HashMap::with_capacity(current.len());
-        for state in current {
-            existing.insert((kind_str(state.kind).to_string(), state.id.clone()), state);
+        if !request.deletes.is_empty() {
+            self.delete_point_ids(&request.deletes).await?;
         }
-
-        let mut desired: HashSet<(String, String)> = HashSet::with_capacity(vectors.len());
-        let mut writes: Vec<usize> = Vec::new();
-        let mut moved_windows: Vec<(String, (u64, u64))> = Vec::new();
-        for (index, record) in vectors.iter().enumerate() {
-            let key = (kind_str(record.kind).to_string(), record.id.clone());
-            desired.insert(key.clone());
-            let hash = vector_hash(record);
-            let window = stored_window(&windows[index]);
-            match existing.get(&key) {
-                // Same content and same position: at most the window changed
-                // (a later edition closed it), which needs no vector.
-                Some(state)
-                    if state.hash.as_deref() == Some(hash.as_str())
-                        && state.ord == index as u64 =>
-                {
-                    if state.window != Some(window) {
-                        moved_windows.push((state.uuid.clone(), window));
-                    }
-                }
-                // Same content, new position, or new/changed point: upsert.
-                _ => writes.push(index),
-            }
-        }
-        let deletes: Vec<String> = existing
-            .iter()
-            .filter(|(key, _)| !desired.contains(*key))
-            .map(|(_, state)| state.uuid.clone())
-            .collect();
-        if !deletes.is_empty() {
-            self.delete_point_ids(&deletes).await?;
-        }
-        for batch in writes.chunks(BATCH) {
+        for batch in request.upserts.chunks(BATCH) {
             let points: Vec<Value> = batch
                 .iter()
-                .map(|&index| {
-                    let record = &vectors[index];
-                    let (valid_from, valid_to) = stored_window(&windows[index]);
+                .map(|(record, ord, (valid_from, valid_to))| {
                     json!({
                         "id": point_id(record.kind, &record.id),
                         "vector": record.vector,
@@ -467,7 +439,7 @@ impl Client {
                             "rustrag": true,
                             "id": record.id,
                             "kind": kind_str(record.kind),
-                            "ord": index as u64,
+                            "ord": ord,
                             "hash": vector_hash(record),
                             "valid_from": valid_from,
                             "valid_to": valid_to,
@@ -485,7 +457,34 @@ impl Client {
                 return Err(Error::Message("qdrant: point upsert failed".into()));
             }
         }
-        self.set_windows(moved_windows).await?;
+        self.set_windows(request.windows.clone()).await?;
+        Ok(true)
+    }
+
+    /// Exact number of workspace points; 0 without a collection.
+    async fn count(&self) -> Result<u64> {
+        let Some(response) = self
+            .post_optional(
+                &self.collection_path("/points/count"),
+                json!({ "filter": workspace_filter(), "exact": true }),
+            )
+            .await?
+        else {
+            return Ok(0);
+        };
+        response
+            .get("result")
+            .and_then(|result| result.get("count"))
+            .and_then(Value::as_u64)
+            .ok_or_else(|| Error::Message("qdrant: count response has no count".into()))
+    }
+
+    /// Delete every workspace point but keep the collection and its
+    /// dimension, so a re-embedding does not need to recreate it.
+    async fn clear(&self) -> Result<()> {
+        if self.collection_exists().await? {
+            self.delete_points().await?;
+        }
         Ok(())
     }
 
@@ -553,7 +552,7 @@ impl Client {
         let mut offset: Option<Value> = None;
         loop {
             let mut body = json!({
-                "limit": 256,
+                "limit": STATE_PAGE,
                 "with_payload": true,
                 "with_vector": false,
                 "filter": workspace_filter(),
@@ -851,8 +850,14 @@ fn worker(url: String, api_key: Option<String>, collection: String, rx: Receiver
                 let _ =
                     reply.send(runtime.block_on(client.search_within(&vector, kind, &ids, limit)));
             }
-            Command::Save(vectors, windows, dimension, reply) => {
-                let _ = reply.send(runtime.block_on(client.save(&vectors, &windows, dimension)));
+            Command::States(reply) => {
+                let _ = reply.send(runtime.block_on(client.scroll_states()));
+            }
+            Command::Apply(request, reply) => {
+                let _ = reply.send(runtime.block_on(client.apply(&request)));
+            }
+            Command::Clear(reply) => {
+                let _ = reply.send(runtime.block_on(client.clear()));
             }
             Command::SyncWindows(entries, reply) => {
                 let _ = reply.send(runtime.block_on(client.sync_windows(&entries)));
@@ -879,7 +884,13 @@ fn reject(command: Command, message: &str) {
         Command::SearchWithin(_, _, _, _, reply) => {
             let _ = reply.send(Err(error()));
         }
-        Command::Save(_, _, _, reply) => {
+        Command::States(reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::Apply(_, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::Clear(reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::SyncWindows(_, reply) => {
@@ -892,7 +903,7 @@ fn reject(command: Command, message: &str) {
     }
 }
 
-fn kind_str(kind: VectorKind) -> &'static str {
+pub(super) fn kind_str(kind: VectorKind) -> &'static str {
     match kind {
         VectorKind::Entity => "entity",
         VectorKind::Relation => "relation",
@@ -948,7 +959,7 @@ fn search_filter(kind: VectorKind, as_of: Option<Date>) -> Value {
 }
 
 /// Payload form of a window: packed dates, open ends as sentinels.
-fn stored_window(window: &Window) -> (u64, u64) {
+pub(super) fn stored_window(window: &Window) -> (u64, u64) {
     (
         window
             .valid_from
@@ -961,13 +972,44 @@ fn stored_window(window: &Window) -> (u64, u64) {
 
 /// Stored payload of one point, without its vector.
 pub(super) struct PointState {
-    uuid: String,
-    kind: VectorKind,
-    id: String,
-    ord: u64,
-    hash: Option<String>,
+    pub(super) uuid: String,
+    pub(super) kind: VectorKind,
+    pub(super) id: String,
+    pub(super) ord: u64,
+    pub(super) hash: Option<String>,
     /// Stored window; `None` for a point written before the window existed.
-    window: Option<(u64, u64)>,
+    pub(super) window: Option<(u64, u64)>,
+}
+
+/// Every point of a collection, in `ord` order.
+#[derive(Debug)]
+pub(super) struct LoadedVectors {
+    pub(super) records: Vec<VectorRecord>,
+    /// Stored `ord` and window per record; `None` when some point lacks the
+    /// fields of this release, and the next save compares the collection.
+    pub(super) stored: Option<Vec<StoredPoint>>,
+}
+
+/// The difference one save writes.
+pub(super) struct ApplyRequest {
+    /// Workspace points the collection must hold first; `None` writes
+    /// unconditionally.
+    pub(super) expect_count: Option<u64>,
+    /// Vector dimension, for a collection that does not exist yet.
+    pub(super) size: usize,
+    /// Physical ids to delete.
+    pub(super) deletes: Vec<String>,
+    /// Points to write with their vectors: the record, its `ord` and window.
+    pub(super) upserts: Vec<(VectorRecord, u64, (u64, u64))>,
+    /// Physical ids whose window alone changed.
+    pub(super) windows: Vec<(String, (u64, u64))>,
+}
+
+fn payload_window(payload: &Value) -> Option<(u64, u64)> {
+    payload
+        .get("valid_from")
+        .and_then(Value::as_u64)
+        .zip(payload.get("valid_to").and_then(Value::as_u64))
 }
 
 /// Decode a scroll page item into its payload state.
@@ -995,10 +1037,7 @@ fn decode_state(point: &Value) -> Result<PointState> {
             .get("hash")
             .and_then(Value::as_str)
             .map(str::to_string),
-        window: payload
-            .get("valid_from")
-            .and_then(Value::as_u64)
-            .zip(payload.get("valid_to").and_then(Value::as_u64)),
+        window: payload_window(&payload),
     })
 }
 
@@ -1007,7 +1046,7 @@ fn decode_state(point: &Value) -> Result<PointState> {
 /// Covers the kind, the logical id and the raw little-endian values, so a
 /// changed embedding, a renamed entity or a re-kindled record all require an
 /// upsert while an identical one is skipped.
-fn vector_hash(record: &VectorRecord) -> String {
+pub(super) fn vector_hash(record: &VectorRecord) -> String {
     let kind = match record.kind {
         VectorKind::Entity => 0u8,
         VectorKind::Relation => 1,
@@ -1074,7 +1113,7 @@ fn decode_point(point: &Value, fallback_ord: u64) -> Result<(u64, VectorRecord)>
 }
 
 /// Stable Qdrant point id for a logical vector id.
-fn point_id(kind: VectorKind, id: &str) -> String {
+pub(super) fn point_id(kind: VectorKind, id: &str) -> String {
     let hash = md5_hex(format!("{}:{id}", kind_str(kind)).as_bytes());
     format!(
         "{}-{}-{}-{}-{}",
@@ -1221,7 +1260,7 @@ mod tests {
         // No collection at all: a new workspace, nothing stored yet.
         let url = scripted(vec![(404, MISSING), (404, MISSING)]);
         let client = Client::new(&url, None, "c").unwrap();
-        assert!(runtime.block_on(client.load()).unwrap().is_empty());
+        assert!(runtime.block_on(client.load()).unwrap().records.is_empty());
     }
 
     #[test]

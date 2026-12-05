@@ -24,6 +24,7 @@ mod graph_names;
 pub mod ingest;
 pub mod maintenance;
 mod neo4j;
+mod ordinals;
 pub mod persist;
 mod postgres;
 mod postgres_graph;
@@ -31,6 +32,7 @@ mod qdrant;
 pub mod records;
 pub mod registry;
 pub mod snapshot;
+mod vector_ledger;
 mod vector_windows;
 pub mod workspace;
 

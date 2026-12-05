@@ -26,6 +26,7 @@ use crate::store::records::{
     AssetRecord, DocStatusRecord, DocumentRecord, LlmCacheEntry, StoredChunk, StoredEntity,
     StoredRelation, VectorRecord,
 };
+use crate::store::vector_ledger::VectorLedger;
 use crate::store::workspace::{Workspace, WorkspaceInfo};
 use crate::store::StoreConfigs;
 
@@ -373,7 +374,9 @@ impl Workspace {
                     // the query vector is known (`Workspace::ann_snapshot`).
                     workspace.ann_limit = Some(config.ann_limit.max(1));
                 } else {
-                    workspace.vectors = store.load()?;
+                    let (vectors, ledger) = store.load()?;
+                    workspace.vectors = vectors;
+                    *VectorLedger::of(&mut workspace.vector_ledger) = ledger;
                 }
                 workspace.qdrant = Some(store);
             }

@@ -9,9 +9,12 @@
 //! | `rustrag_graph_relation` | one row per stored relation |
 //!
 //! This is exactly the access pattern the engine needs: the graph is read and
-//! written by key, never traversed deeply. `save` reads the stored keys and
-//! `ord`, then inserts, deletes and moves only the difference, so an unchanged
-//! save sends no mutating statement. All writes of one save share a transaction.
+//! written by key, never traversed deeply. `save` inserts, deletes and moves
+//! only the difference between the records and the stored keys and `ord`, so
+//! an unchanged save sends no statement. The store remembers the keys it loaded
+//! or saved ([`GraphBaseline`]) and plans against them; it reads every stored
+//! key back only when `rustrag_graph_state` shows that another process saved
+//! the graph since. All writes of one save share a transaction.
 //!
 //! Rows are keyed by [`graph_keys`], the same keys the Neo4j store uses, so a
 //! workspace can be migrated between the two stores without rewriting records.
@@ -20,12 +23,14 @@
 //! caller may be synchronous (CLI) or inside an async runtime (an axum handler),
 //! and neither can build a nested runtime.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 
 use crate::edition::Date;
 use crate::error::{Error, Result};
+use crate::store::graph_keys::{self, GraphPlan};
 use crate::store::records::{StoredEntity, StoredRelation};
 
 mod sql;
@@ -33,8 +38,116 @@ mod sql;
 /// Ranked incident relations and the node degrees of their ends.
 pub(super) type RankedIncident = (Vec<StoredRelation>, Vec<(String, usize)>);
 
+/// Every record, with the stored keys when they were read.
+type LoadedGraph = (
+    Vec<StoredEntity>,
+    Vec<StoredRelation>,
+    Option<GraphBaseline>,
+);
+
+/// Stored keys and `ord` of the workspace graph as of the last load or save,
+/// and the version of `rustrag_graph_state` they belong to.
+struct GraphBaseline {
+    /// 0 when the graph was never saved by this release: its keys are then
+    /// read once more by the first save.
+    version: i64,
+    entities: HashMap<String, u64>,
+    relations: HashMap<String, u64>,
+}
+
+impl GraphBaseline {
+    /// Record the writes of an applied save.
+    fn advance(
+        &mut self,
+        version: i64,
+        (entity_keys, entity_plan): (&[(String, usize)], &GraphPlan),
+        (relation_keys, relation_plan): (&[(String, usize)], &GraphPlan),
+    ) {
+        self.version = version;
+        for (stored, keys, plan) in [
+            (&mut self.entities, entity_keys, entity_plan),
+            (&mut self.relations, relation_keys, relation_plan),
+        ] {
+            for key in &plan.deletes {
+                stored.remove(key);
+            }
+            for &index in &plan.creates {
+                stored.insert(keys[index].0.clone(), plan.ords[index]);
+            }
+            for (key, ord) in &plan.moves {
+                stored.insert(key.clone(), *ord);
+            }
+        }
+    }
+}
+
+/// The writes of one save.
+#[derive(Default)]
+struct GraphChanges {
+    /// Version the writes were planned against.
+    expect_version: Option<i64>,
+    entity_deletes: Vec<String>,
+    relation_deletes: Vec<String>,
+    entity_creates: Vec<(String, u64, StoredEntity)>,
+    relation_creates: Vec<(String, u64, StoredRelation)>,
+    entity_moves: Vec<(String, u64)>,
+    relation_moves: Vec<(String, u64)>,
+    /// Canonical names the new rows need; the rows kept already have theirs.
+    names: Vec<String>,
+}
+
+impl GraphChanges {
+    fn from_plans(
+        entities: &[StoredEntity],
+        relations: &[StoredRelation],
+        (entity_keys, entity_plan): (&[(String, usize)], &GraphPlan),
+        (relation_keys, relation_plan): (&[(String, usize)], &GraphPlan),
+    ) -> Self {
+        let entity_creates: Vec<(String, u64, StoredEntity)> = entity_plan
+            .creates
+            .iter()
+            .map(|&index| {
+                (
+                    entity_keys[index].0.clone(),
+                    entity_plan.ords[index],
+                    entities[index].clone(),
+                )
+            })
+            .collect();
+        let relation_creates: Vec<(String, u64, StoredRelation)> = relation_plan
+            .creates
+            .iter()
+            .map(|&index| {
+                (
+                    relation_keys[index].0.clone(),
+                    relation_plan.ords[index],
+                    relations[index].clone(),
+                )
+            })
+            .collect();
+        let mut names = BTreeSet::new();
+        for (_, _, entity) in &entity_creates {
+            names.insert(entity.name.clone());
+        }
+        for (_, _, relation) in &relation_creates {
+            names.insert(relation.src.clone());
+            names.insert(relation.tgt.clone());
+        }
+        Self {
+            expect_version: None,
+            entity_deletes: entity_plan.deletes.clone(),
+            relation_deletes: relation_plan.deletes.clone(),
+            entity_creates,
+            relation_creates,
+            entity_moves: entity_plan.moves.clone(),
+            relation_moves: relation_plan.moves.clone(),
+            names: names.into_iter().collect(),
+        }
+    }
+}
+
 enum Command {
-    Load(Sender<Result<(Vec<StoredEntity>, Vec<StoredRelation>)>>),
+    Load(Sender<Result<LoadedGraph>>),
     LoadVisible(
         Date,
         Sender<Result<(Vec<StoredEntity>, Vec<StoredRelation>)>>,
@@ -74,7 +187,15 @@ enum Command {
     ),
     /// Distinct entity names in force on a date.
     Labels(Date, Sender<Result<Vec<String>>>),
-    Save(Vec<StoredEntity>, Vec<StoredRelation>, Sender<Result<()>>),
+    /// Reconcile against the stored keys read back.
+    Save(
+        Vec<StoredEntity>,
+        Vec<StoredRelation>,
+        Sender<Result<GraphBaseline>>,
+    ),
+    /// Write changes planned against a baseline; `None` when its version is
+    /// no longer the stored one.
+    Apply(Box<GraphChanges>, Sender<Result<Option<i64>>>),
     Delete(Sender<Result<()>>),
     Shutdown,
 }
@@ -85,6 +206,10 @@ pub(super) struct PgGraphStore {
     location: String,
     tx: Mutex<Sender<Command>>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// What the last load or save left in the tables.
+    baseline: Mutex<Option<GraphBaseline>>,
+    /// Saves that read every stored key back.
+    full_saves: std::sync::atomic::AtomicUsize,
 }
 
 impl PgGraphStore {
@@ -113,6 +238,8 @@ impl PgGraphStore {
             location,
             tx: Mutex::new(tx),
             thread: Mutex::new(Some(thread)),
+            baseline: Mutex::new(None),
+            full_saves: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -128,7 +255,15 @@ impl PgGraphStore {
 
     /// Read every entity record and relation, in insertion order.
     pub(super) fn load(&self) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
-        self.ask(Command::Load)
+        let (entities, relations, baseline) = self.ask(Command::Load)?;
+        *self.baseline_guard()? = baseline;
+        Ok((entities, relations))
+    }
+
+    fn baseline_guard(&self) -> Result<std::sync::MutexGuard<'_, Option<GraphBaseline>>> {
+        self.baseline
+            .lock()
+            .map_err(|_| Error::Message("PostgreSQL graph baseline lock poisoned".into()))
     }
 
     /// Read the entity records and relations in force on `as_of`.
@@ -216,18 +351,74 @@ impl PgGraphStore {
     }
 
     /// Reconcile the workspace graph.
+    ///
+    /// With a baseline the statements follow the changed records: the stored
+    /// keys are not read and only the new rows are sent. Without one, or when
+    /// another process saved the graph since, every stored key is read back.
     pub(super) fn save(
         &self,
         entities: &[StoredEntity],
         relations: &[StoredRelation],
     ) -> Result<()> {
-        let entities = entities.to_vec();
-        let relations = relations.to_vec();
-        self.ask(|reply| Command::Save(entities, relations, reply))
+        let mut baseline = self.baseline_guard()?;
+        let result = match baseline.as_mut().filter(|current| current.version > 0) {
+            Some(current) => self.save_changes(current, entities, relations),
+            None => Ok(false),
+        };
+        match result {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => {
+                *baseline = None;
+                return Err(error);
+            }
+        }
+        self.full_saves
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let saved = self.ask(|reply| Command::Save(entities.to_vec(), relations.to_vec(), reply));
+        *baseline = None;
+        *baseline = Some(saved?);
+        Ok(())
+    }
+
+    /// Plan against `current` and write; `false` when the stored graph is no
+    /// longer the one `current` describes.
+    fn save_changes(
+        &self,
+        current: &mut GraphBaseline,
+        entities: &[StoredEntity],
+        relations: &[StoredRelation],
+    ) -> Result<bool> {
+        let entity_keys = graph_keys::entity_keys(entities);
+        let relation_keys = graph_keys::relation_keys(relations);
+        let entity_plan = graph_keys::plan_against(&current.entities, &entity_keys);
+        let relation_plan = graph_keys::plan_against(&current.relations, &relation_keys);
+        if entity_plan.is_empty() && relation_plan.is_empty() {
+            return Ok(true);
+        }
+        let mut changes = GraphChanges::from_plans(
+            entities,
+            relations,
+            (&entity_keys, &entity_plan),
+            (&relation_keys, &relation_plan),
+        );
+        changes.expect_version = Some(current.version);
+        match self.ask(|reply| Command::Apply(Box::new(changes), reply))? {
+            Some(version) => {
+                current.advance(
+                    version,
+                    (&entity_keys, &entity_plan),
+                    (&relation_keys, &relation_plan),
+                );
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     /// Remove every canonical name, occurrence and relation.
     pub(super) fn delete(&self) -> Result<()> {
+        *self.baseline_guard()? = None;
         self.ask(Command::Delete)
     }
 
@@ -272,5 +463,151 @@ impl crate::store::workspace::Workspace {
     /// Invalid configuration and PostgreSQL failures.
     pub fn delete_postgres_graph(url: &str, workspace: &str) -> Result<()> {
         PgGraphStore::connect(url, workspace)?.delete()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    fn entity(name: &str, document: &str) -> StoredEntity {
+        StoredEntity {
+            name: name.into(),
+            document_id: Some(document.into()),
+            ..StoredEntity::default()
+        }
+    }
+
+    fn relation(src: &str, tgt: &str, document: &str) -> StoredRelation {
+        StoredRelation {
+            src: src.into(),
+            tgt: tgt.into(),
+            document_id: Some(document.into()),
+            ..StoredRelation::default()
+        }
+    }
+
+    type Ords = Vec<(String, i64)>;
+
+    /// `(name, ord)` of the stored occurrences and `(src, ord)` of the edges.
+    fn stored_ords(url: &str, workspace: &str) -> (Ords, Ords) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let pool = sqlx::PgPool::connect(url).await.unwrap();
+            let entities = sqlx::query_as(
+                "select name, ord from rustrag_graph_occurrence where workspace = $1 order by ord",
+            )
+            .bind(workspace)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            let relations = sqlx::query_as(
+                "select src, ord from rustrag_graph_relation where workspace = $1 order by ord",
+            )
+            .bind(workspace)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            (entities, relations)
+        })
+    }
+
+    fn names(entities: &[StoredEntity]) -> Vec<&str> {
+        entities.iter().map(|entity| entity.name.as_str()).collect()
+    }
+
+    /// After a load the store plans against the keys it read: deleting the
+    /// first document moves no row and adding one reads no key. A graph saved
+    /// by another store in between is noticed by its version and compared in
+    /// full.
+    #[test]
+    fn saves_follow_the_changes_and_notice_other_writers() {
+        let Ok(url) = std::env::var("RUSTRAG_TEST_PG_URL") else {
+            eprintln!("skipping: set RUSTRAG_TEST_PG_URL to a PostgreSQL URL");
+            return;
+        };
+        let workspace = format!("baseline-test-{}", std::process::id());
+        let store = PgGraphStore::connect(&url, &workspace).unwrap();
+        store.delete().unwrap();
+        let entities = vec![
+            entity("a", "d1"),
+            entity("b", "d1"),
+            entity("c", "d2"),
+            entity("d", "d3"),
+        ];
+        let relations = vec![
+            relation("a", "b", "d1"),
+            relation("c", "d", "d2"),
+            relation("b", "d", "d3"),
+        ];
+        store.save(&entities, &relations).unwrap();
+        assert_eq!(store.full_saves.load(Ordering::Relaxed), 1);
+        drop(store);
+
+        let store = PgGraphStore::connect(&url, &workspace).unwrap();
+        let (mut entities, mut relations) = store.load().unwrap();
+        let (before_entities, before_relations) = stored_ords(&url, &workspace);
+        entities.retain(|entity| entity.document_id.as_deref() != Some("d1"));
+        relations.retain(|relation| relation.document_id.as_deref() != Some("d1"));
+        entities.push(entity("x", "d4"));
+        relations.push(relation("x", "c", "d4"));
+        store.save(&entities, &relations).unwrap();
+        assert_eq!(store.full_saves.load(Ordering::Relaxed), 0);
+        let (after_entities, after_relations) = stored_ords(&url, &workspace);
+        for (row, before) in [
+            (&after_entities, &before_entities),
+            (&after_relations, &before_relations),
+        ] {
+            let last = before.iter().map(|(_, ord)| *ord).max().unwrap();
+            for (name, ord) in row {
+                match before.iter().find(|(other, _)| other == name) {
+                    Some((_, old)) => assert_eq!(ord, old, "{name} moved"),
+                    None => assert!(*ord > last, "{name} at {ord}"),
+                }
+            }
+        }
+        assert_eq!(names(&store.load().unwrap().0), ["c", "d", "x"]);
+        // `a` lost its last row; `x` was added for the new rows.
+        let all: Vec<String> = {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let pool = sqlx::PgPool::connect(&url).await.unwrap();
+                sqlx::query_scalar(
+                    "select name from rustrag_graph_entity where workspace = $1 order by name",
+                )
+                .bind(&workspace)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            })
+        };
+        assert_eq!(all, ["b", "c", "d", "x"]);
+
+        // Another store saves in between: the first one's next save sees the
+        // version move and reads the keys again; its records win.
+        let other = PgGraphStore::connect(&url, &workspace).unwrap();
+        let (mut other_entities, other_relations) = other.load().unwrap();
+        other_entities.push(entity("y", "d5"));
+        other.save(&other_entities, &other_relations).unwrap();
+        assert_eq!(other.full_saves.load(Ordering::Relaxed), 0);
+        entities.push(entity("z", "d6"));
+        store.save(&entities, &relations).unwrap();
+        assert_eq!(store.full_saves.load(Ordering::Relaxed), 1);
+        let (loaded, loaded_relations) = store.load().unwrap();
+        assert_eq!(names(&loaded), ["c", "d", "x", "z"]);
+        assert_eq!(loaded_relations.len(), 3);
+
+        // An unchanged save sends nothing and needs no key read.
+        store.save(&loaded, &loaded_relations).unwrap();
+        assert_eq!(store.full_saves.load(Ordering::Relaxed), 1);
+        store.delete().unwrap();
     }
 }

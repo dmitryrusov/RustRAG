@@ -4,13 +4,17 @@
 //! identical records in one save are told apart by an occurrence suffix. A
 //! store compares the desired keys with the stored ones and writes only the
 //! difference: a changed record has a new key (so it is deleted and recreated),
-//! a record whose position moved only needs its `ord` updated.
+//! a record whose position moved only needs its `ord` updated. The ordinals
+//! come from [`ordinals::assign`], so deleting a record moves no other one.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 
 use serde_json::json;
 
 use crate::ids::md5_hex;
+use crate::store::ordinals;
 use crate::store::records::{StoredEntity, StoredRelation};
 
 /// Key and position of every entity record.
@@ -46,8 +50,10 @@ pub(super) struct GraphPlan {
     pub(super) deletes: Vec<String>,
     /// Positions in the desired list that must be created.
     pub(super) creates: Vec<usize>,
-    /// Keys whose `ord` changed.
-    pub(super) moves: Vec<(String, usize)>,
+    /// Keys whose `ord` changed, with the new one.
+    pub(super) moves: Vec<(String, u64)>,
+    /// The `ord` of every desired record after the writes.
+    pub(super) ords: Vec<u64>,
 }
 
 impl GraphPlan {
@@ -63,23 +69,41 @@ pub(super) fn plan(current: &[(Option<String>, u64)], desired: &[(String, usize)
         .iter()
         .filter_map(|(key, ord)| key.as_deref().map(|key| (key, *ord)))
         .collect();
+    plan_against(&current_by_key, desired)
+}
+
+/// Compare stored keys and their `ord` with the desired keys.
+///
+/// `desired` lists every record in order. A stored key keeps its `ord` when
+/// that still fits the order; see [`ordinals::assign`].
+pub(super) fn plan_against<K: Borrow<str> + Eq + Hash>(
+    stored: &HashMap<K, u64>,
+    desired: &[(String, usize)],
+) -> GraphPlan {
     let desired_keys: HashSet<&str> = desired.iter().map(|(key, _)| key.as_str()).collect();
+    let deletes = stored
+        .keys()
+        .map(Borrow::borrow)
+        .filter(|key| !desired_keys.contains(key))
+        .map(str::to_string)
+        .collect();
+    let existing: Vec<Option<u64>> = desired
+        .iter()
+        .map(|(key, _)| stored.get(key.as_str()).copied())
+        .collect();
+    let ords = ordinals::assign(&existing);
     let mut plan = GraphPlan {
-        deletes: current
-            .iter()
-            .filter_map(|(key, _)| key.as_deref())
-            .filter(|key| !desired_keys.contains(key))
-            .map(str::to_string)
-            .collect(),
+        deletes,
         ..GraphPlan::default()
     };
-    for (key, ord) in desired {
-        match current_by_key.get(key.as_str()) {
-            Some(existing) if *existing == *ord as u64 => {}
+    for (index, ((key, _), ord)) in desired.iter().zip(&ords).enumerate() {
+        match existing[index] {
+            Some(current) if current == *ord => {}
             Some(_) => plan.moves.push((key.clone(), *ord)),
-            None => plan.creates.push(*ord),
+            None => plan.creates.push(index),
         }
     }
+    plan.ords = ords;
     plan
 }
 

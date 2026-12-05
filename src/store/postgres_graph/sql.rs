@@ -1,5 +1,6 @@
 //! SQL and the writer thread for the PostgreSQL graph store.
 
+use std::collections::HashMap;
 use std::sync::mpsc::Receiver;
 
 use sqlx::postgres::{PgPool, PgPoolOptions};
@@ -10,7 +11,7 @@ use crate::error::{Error, Result};
 use crate::store::graph_keys;
 use crate::store::records::{StoredEntity, StoredRelation, Window};
 
-use super::{Command, RankedIncident};
+use super::{Command, GraphBaseline, GraphChanges, LoadedGraph, RankedIncident};
 
 /// Rows per statement. A document contributes thousands of records; keeping a
 /// statement to a few thousand rows bounds the parameter count and the memory.
@@ -88,6 +89,13 @@ const SCHEMA: &[&str] = &[
         degree bigint not null,
         primary key (workspace, name)
     )",
+    // One row per workspace, bumped by every save. A process keeps the keys
+    // it loaded or saved and plans the next save against them; a version
+    // that moved means another process wrote the graph in between.
+    "create table if not exists rustrag_graph_state (
+        workspace text primary key,
+        version bigint not null
+    )",
     "create index if not exists rustrag_graph_degree_rank
         on rustrag_graph_degree (workspace, degree desc, name collate \"C\")",
 ];
@@ -144,10 +152,14 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
         match command {
             Command::Shutdown => break,
             Command::Load(reply) => {
-                let _ = reply.send(runtime.block_on(load(&pool, &workspace, None)));
+                let _ = reply.send(runtime.block_on(load_all(&pool, &workspace)));
             }
             Command::LoadVisible(as_of, reply) => {
-                let _ = reply.send(runtime.block_on(load(&pool, &workspace, Some(as_of))));
+                let _ = reply.send(
+                    runtime
+                        .block_on(load(&pool, &workspace, Some(as_of)))
+                        .map(|(entities, relations, _)| (entities, relations)),
+                );
             }
             Command::LoadNames(names, as_of, reply) => {
                 let _ = reply.send(runtime.block_on(load_names(&pool, &workspace, &names, as_of)));
@@ -181,6 +193,9 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
             Command::Save(entities, relations, reply) => {
                 let _ =
                     reply.send(runtime.block_on(save(&pool, &workspace, &entities, &relations)));
+            }
+            Command::Apply(changes, reply) => {
+                let _ = reply.send(runtime.block_on(apply(&pool, &workspace, &changes)));
             }
             Command::Delete(reply) => {
                 let _ = reply.send(runtime.block_on(delete(&pool, &workspace)));
@@ -220,6 +235,9 @@ fn reject(command: Command, message: &str) {
             let _ = reply.send(Err(error()));
         }
         Command::Save(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::Apply(_, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::Delete(reply) => {
@@ -339,11 +357,30 @@ async fn refresh_degrees(
     Ok(())
 }
 
+/// Every record with the stored keys and ordinals, read after the version: a
+/// save that lands in between leaves a version that is too old, which only
+/// costs the next save a full read.
+async fn load_all(pool: &PgPool, workspace: &str) -> Result<LoadedGraph> {
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let version = read_version(&mut tx, workspace).await?;
+    tx.commit().await.map_err(db_error)?;
+    let (entities, relations, (entity_keys, relation_keys)) = load(pool, workspace, None).await?;
+    let baseline = GraphBaseline {
+        version,
+        entities: entity_keys.into_iter().collect(),
+        relations: relation_keys.into_iter().collect(),
+    };
+    Ok((entities, relations, Some(baseline)))
+}
+
+/// Stored `(key, ord)` of the loaded entity and relation rows.
+type LoadedKeys = (Vec<(String, u64)>, Vec<(String, u64)>);
+
 async fn load(
     pool: &PgPool,
     workspace: &str,
     as_of: Option<Date>,
-) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>)> {
+) -> Result<(Vec<StoredEntity>, Vec<StoredRelation>, LoadedKeys)> {
     let (entity_sql, relation_sql, filter) = match as_of {
         Some(date) => (
             "select name, document_id, entity_type, description, source_ids, file_path,
@@ -363,13 +400,13 @@ async fn load(
             Some(date.to_string()),
         ),
         None => (
-            "select name, document_id, entity_type, description, source_ids, file_path,
-                    valid_from, valid_to
+            "select key, ord, name, document_id, entity_type, description, source_ids,
+                    file_path, valid_from, valid_to
              from rustrag_graph_occurrence
              where workspace = $1
              order by ord",
-            "select src, tgt, document_id, description, keywords, weight, source_ids,
-                    file_path, valid_from, valid_to
+            "select key, ord, src, tgt, document_id, description, keywords, weight,
+                    source_ids, file_path, valid_from, valid_to
              from rustrag_graph_relation
              where workspace = $1
              order by ord",
@@ -386,8 +423,20 @@ async fn load(
     let entity_rows = entity_query.fetch_all(pool).await.map_err(db_error)?;
     let relation_rows = relation_query.fetch_all(pool).await.map_err(db_error)?;
 
+    let with_keys = as_of.is_none();
+    let key_of = |row: &sqlx::postgres::PgRow| -> Result<Option<(String, u64)>> {
+        if !with_keys {
+            return Ok(None);
+        }
+        let key: String = row.try_get("key").map_err(db_error)?;
+        let ord: i64 = row.try_get("ord").map_err(db_error)?;
+        Ok(Some((key, ord.max(0) as u64)))
+    };
+    let mut entity_keys = Vec::new();
+    let mut relation_keys = Vec::new();
     let mut entities = Vec::with_capacity(entity_rows.len());
     for row in entity_rows {
+        entity_keys.extend(key_of(&row)?);
         entities.push(StoredEntity {
             name: row.try_get("name").map_err(db_error)?,
             document_id: row.try_get("document_id").map_err(db_error)?,
@@ -404,6 +453,7 @@ async fn load(
 
     let mut relations = Vec::with_capacity(relation_rows.len());
     for row in relation_rows {
+        relation_keys.extend(key_of(&row)?);
         relations.push(StoredRelation {
             src: row.try_get("src").map_err(db_error)?,
             tgt: row.try_get("tgt").map_err(db_error)?,
@@ -419,7 +469,7 @@ async fn load(
             },
         });
     }
-    Ok((entities, relations))
+    Ok((entities, relations, (entity_keys, relation_keys)))
 }
 
 /// Entity occurrences for the named entities only.
@@ -892,64 +942,129 @@ async fn labels(pool: &PgPool, workspace: &str, as_of: Date) -> Result<Vec<Strin
         .map_err(db_error)
 }
 
+/// Reconcile the stored graph with `entities` and `relations` by reading every
+/// stored key: the first save of a process, or one after another process
+/// wrote the graph. Returns the keys and ordinals now stored.
 async fn save(
     pool: &PgPool,
     workspace: &str,
     entities: &[StoredEntity],
     relations: &[StoredRelation],
-) -> Result<()> {
+) -> Result<GraphBaseline> {
     let entity_keys = graph_keys::entity_keys(entities);
     let relation_keys = graph_keys::relation_keys(relations);
-    let current_entities = read_state(pool, workspace, "rustrag_graph_occurrence").await?;
-    let current_relations = read_state(pool, workspace, "rustrag_graph_relation").await?;
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    // The lock comes before the read: a concurrent save cannot change the
+    // keys between the plan and the writes.
+    lock_degrees(&mut tx, workspace).await?;
+    let mut version = read_version(&mut tx, workspace).await?;
+    let current_entities = read_state(&mut tx, workspace, "rustrag_graph_occurrence").await?;
+    let current_relations = read_state(&mut tx, workspace, "rustrag_graph_relation").await?;
     let entity_plan = graph_keys::plan(&current_entities, &entity_keys);
     let relation_plan = graph_keys::plan(&current_relations, &relation_keys);
-    if entity_plan.is_empty() && relation_plan.is_empty() {
-        return Ok(());
+    if !entity_plan.is_empty() || !relation_plan.is_empty() || version == 0 {
+        let mut changes = GraphChanges::from_plans(
+            entities,
+            relations,
+            (&entity_keys, &entity_plan),
+            (&relation_keys, &relation_plan),
+        );
+        // Every name, not only those of the new rows: this path also repairs
+        // a name table that lost rows.
+        changes.names = graph_keys::collect_names(entities, relations);
+        write_changes(&mut tx, workspace, &changes).await?;
+        version = bump_version(&mut tx, workspace).await?;
     }
-    let names = graph_keys::collect_names(entities, relations);
+    tx.commit().await.map_err(db_error)?;
+    Ok(GraphBaseline {
+        version,
+        entities: keyed_ords(entity_keys, &entity_plan.ords),
+        relations: keyed_ords(relation_keys, &relation_plan.ords),
+    })
+}
+
+fn keyed_ords(keys: Vec<(String, usize)>, ords: &[u64]) -> HashMap<String, u64> {
+    keys.into_iter()
+        .zip(ords)
+        .map(|((key, _), ord)| (key, *ord))
+        .collect()
+}
+
+/// Write changes planned against the stored version `changes.expect_version`.
+///
+/// `None` when the graph has another version: a different process saved it
+/// since, and the caller falls back to [`save`].
+async fn apply(pool: &PgPool, workspace: &str, changes: &GraphChanges) -> Result<Option<i64>> {
     let mut tx = pool.begin().await.map_err(db_error)?;
     lock_degrees(&mut tx, workspace).await?;
-    let mut released = delete_occurrence_keys(&mut tx, workspace, &entity_plan.deletes).await?;
-    let mut touched = delete_relation_keys(&mut tx, workspace, &relation_plan.deletes).await?;
-    released.extend(touched.iter().cloned());
-    for &ord in &relation_plan.creates {
-        touched.insert(relations[ord].src.clone());
-        touched.insert(relations[ord].tgt.clone());
+    if Some(read_version(&mut tx, workspace).await?) != changes.expect_version {
+        // Explicitly: a dropped transaction is rolled back only when its
+        // connection is used again, and until then it keeps the advisory lock
+        // that the full save which follows waits for.
+        tx.rollback().await.map_err(db_error)?;
+        return Ok(None);
     }
-    insert_names(&mut tx, workspace, &names).await?;
-    insert_entities(
-        &mut tx,
-        workspace,
-        entities,
-        &entity_keys,
-        &entity_plan.creates,
+    write_changes(&mut tx, workspace, changes).await?;
+    let version = bump_version(&mut tx, workspace).await?;
+    tx.commit().await.map_err(db_error)?;
+    Ok(Some(version))
+}
+
+/// Version of the stored graph; 0 when no save of this release wrote it.
+async fn read_version(tx: &mut Transaction<'_, Postgres>, workspace: &str) -> Result<i64> {
+    let version: Option<i64> =
+        sqlx::query_scalar("select version from rustrag_graph_state where workspace = $1")
+            .bind(workspace)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(db_error)?;
+    Ok(version.unwrap_or(0))
+}
+
+async fn bump_version(tx: &mut Transaction<'_, Postgres>, workspace: &str) -> Result<i64> {
+    sqlx::query_scalar(
+        "insert into rustrag_graph_state (workspace, version) values ($1, 1)
+         on conflict (workspace) do update set version = rustrag_graph_state.version + 1
+         returning version",
     )
-    .await?;
-    insert_relations(
-        &mut tx,
-        workspace,
-        relations,
-        &relation_keys,
-        &relation_plan.creates,
-    )
-    .await?;
+    .bind(workspace)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db_error)
+}
+
+/// Deletes, inserts and ordinal moves of one save, with the degree upkeep.
+async fn write_changes(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace: &str,
+    changes: &GraphChanges,
+) -> Result<()> {
+    let mut released = delete_occurrence_keys(tx, workspace, &changes.entity_deletes).await?;
+    let mut touched = delete_relation_keys(tx, workspace, &changes.relation_deletes).await?;
+    released.extend(touched.iter().cloned());
+    for (_, _, relation) in &changes.relation_creates {
+        touched.insert(relation.src.clone());
+        touched.insert(relation.tgt.clone());
+    }
+    insert_names(tx, workspace, &changes.names).await?;
+    insert_entities(tx, workspace, &changes.entity_creates).await?;
+    insert_relations(tx, workspace, &changes.relation_creates).await?;
     move_ordinals(
-        &mut tx,
+        tx,
         workspace,
         "rustrag_graph_occurrence",
-        &entity_plan.moves,
+        &changes.entity_moves,
     )
     .await?;
     move_ordinals(
-        &mut tx,
+        tx,
         workspace,
         "rustrag_graph_relation",
-        &relation_plan.moves,
+        &changes.relation_moves,
     )
     .await?;
     let touched: Vec<String> = touched.into_iter().collect();
-    refresh_degrees(&mut tx, workspace, &touched).await?;
+    refresh_degrees(tx, workspace, &touched).await?;
     // Only a name whose rows this save deleted can be left without any; the
     // candidates drive the lookups, so the cost does not depend on the size
     // of the graph or on its statistics (an anti-join over every name was
@@ -968,11 +1083,11 @@ async fn save(
         )
         .bind(workspace)
         .bind(chunk.to_vec())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(db_error)?;
     }
-    tx.commit().await.map_err(db_error)
+    Ok(())
 }
 
 async fn delete(pool: &PgPool, workspace: &str) -> Result<()> {
@@ -982,6 +1097,7 @@ async fn delete(pool: &PgPool, workspace: &str) -> Result<()> {
         "rustrag_graph_relation",
         "rustrag_graph_entity",
         "rustrag_graph_degree",
+        "rustrag_graph_state",
     ] {
         let statement = format!("delete from {table} where workspace = $1");
         sqlx::query(&statement)
@@ -994,14 +1110,14 @@ async fn delete(pool: &PgPool, workspace: &str) -> Result<()> {
 }
 
 async fn read_state(
-    pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
     table: &str,
 ) -> Result<Vec<(Option<String>, u64)>> {
     let statement = format!("select key, ord from {table} where workspace = $1");
     let rows = sqlx::query(&statement)
         .bind(workspace)
-        .fetch_all(pool)
+        .fetch_all(&mut **tx)
         .await
         .map_err(db_error)?;
     let mut out = Vec::with_capacity(rows.len());
@@ -1083,44 +1199,42 @@ async fn insert_names(
 async fn insert_entities(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
-    entities: &[StoredEntity],
-    keys: &[(String, usize)],
-    creates: &[usize],
+    rows: &[(String, u64, StoredEntity)],
 ) -> Result<()> {
-    for chunk in creates.chunks(BATCH) {
-        let row_keys: Vec<String> = chunk.iter().map(|&ord| keys[ord].0.clone()).collect();
-        let ords: Vec<i64> = chunk.iter().map(|&ord| ord as i64).collect();
+    for chunk in rows.chunks(BATCH) {
+        let row_keys: Vec<String> = chunk.iter().map(|(key, _, _)| key.clone()).collect();
+        let ords: Vec<i64> = chunk.iter().map(|(_, ord, _)| *ord as i64).collect();
         let names: Vec<String> = chunk
             .iter()
-            .map(|&ord| entities[ord].name.clone())
+            .map(|(_, _, entity)| entity.name.clone())
             .collect();
         let documents: Vec<Option<String>> = chunk
             .iter()
-            .map(|&ord| entities[ord].document_id.clone())
+            .map(|(_, _, entity)| entity.document_id.clone())
             .collect();
         let types: Vec<String> = chunk
             .iter()
-            .map(|&ord| entities[ord].entity_type.clone())
+            .map(|(_, _, entity)| entity.entity_type.clone())
             .collect();
         let descriptions: Vec<String> = chunk
             .iter()
-            .map(|&ord| entities[ord].description.clone())
+            .map(|(_, _, entity)| entity.description.clone())
             .collect();
         let sources: Vec<String> = chunk
             .iter()
-            .map(|&ord| json_list(&entities[ord].source_ids))
+            .map(|(_, _, entity)| json_list(&entity.source_ids))
             .collect();
         let paths: Vec<String> = chunk
             .iter()
-            .map(|&ord| entities[ord].file_path.clone())
+            .map(|(_, _, entity)| entity.file_path.clone())
             .collect();
         let from: Vec<Option<String>> = chunk
             .iter()
-            .map(|&ord| entities[ord].window.valid_from.map(|date| date.to_string()))
+            .map(|(_, _, entity)| entity.window.valid_from.map(|date| date.to_string()))
             .collect();
         let to: Vec<Option<String>> = chunk
             .iter()
-            .map(|&ord| entities[ord].window.valid_to.map(|date| date.to_string()))
+            .map(|(_, _, entity)| entity.window.valid_to.map(|date| date.to_string()))
             .collect();
         sqlx::query(
             "insert into rustrag_graph_occurrence
@@ -1154,54 +1268,50 @@ async fn insert_entities(
 async fn insert_relations(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
-    relations: &[StoredRelation],
-    keys: &[(String, usize)],
-    creates: &[usize],
+    rows: &[(String, u64, StoredRelation)],
 ) -> Result<()> {
-    for chunk in creates.chunks(BATCH) {
-        let row_keys: Vec<String> = chunk.iter().map(|&ord| keys[ord].0.clone()).collect();
-        let ords: Vec<i64> = chunk.iter().map(|&ord| ord as i64).collect();
+    for chunk in rows.chunks(BATCH) {
+        let row_keys: Vec<String> = chunk.iter().map(|(key, _, _)| key.clone()).collect();
+        let ords: Vec<i64> = chunk.iter().map(|(_, ord, _)| *ord as i64).collect();
         let srcs: Vec<String> = chunk
             .iter()
-            .map(|&ord| relations[ord].src.clone())
+            .map(|(_, _, relation)| relation.src.clone())
             .collect();
         let tgts: Vec<String> = chunk
             .iter()
-            .map(|&ord| relations[ord].tgt.clone())
+            .map(|(_, _, relation)| relation.tgt.clone())
             .collect();
         let documents: Vec<Option<String>> = chunk
             .iter()
-            .map(|&ord| relations[ord].document_id.clone())
+            .map(|(_, _, relation)| relation.document_id.clone())
             .collect();
         let descriptions: Vec<String> = chunk
             .iter()
-            .map(|&ord| relations[ord].description.clone())
+            .map(|(_, _, relation)| relation.description.clone())
             .collect();
         let keywords: Vec<String> = chunk
             .iter()
-            .map(|&ord| relations[ord].keywords.clone())
+            .map(|(_, _, relation)| relation.keywords.clone())
             .collect();
-        let weights: Vec<f64> = chunk.iter().map(|&ord| relations[ord].weight).collect();
+        let weights: Vec<f64> = chunk
+            .iter()
+            .map(|(_, _, relation)| relation.weight)
+            .collect();
         let sources: Vec<String> = chunk
             .iter()
-            .map(|&ord| json_list(&relations[ord].source_ids))
+            .map(|(_, _, relation)| json_list(&relation.source_ids))
             .collect();
         let paths: Vec<String> = chunk
             .iter()
-            .map(|&ord| relations[ord].file_path.clone())
+            .map(|(_, _, relation)| relation.file_path.clone())
             .collect();
         let from: Vec<Option<String>> = chunk
             .iter()
-            .map(|&ord| {
-                relations[ord]
-                    .window
-                    .valid_from
-                    .map(|date| date.to_string())
-            })
+            .map(|(_, _, relation)| relation.window.valid_from.map(|date| date.to_string()))
             .collect();
         let to: Vec<Option<String>> = chunk
             .iter()
-            .map(|&ord| relations[ord].window.valid_to.map(|date| date.to_string()))
+            .map(|(_, _, relation)| relation.window.valid_to.map(|date| date.to_string()))
             .collect();
         sqlx::query(
             "insert into rustrag_graph_relation
@@ -1239,7 +1349,7 @@ async fn move_ordinals(
     tx: &mut Transaction<'_, Postgres>,
     workspace: &str,
     table: &str,
-    moves: &[(String, usize)],
+    moves: &[(String, u64)],
 ) -> Result<()> {
     if moves.is_empty() {
         return Ok(());

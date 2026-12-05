@@ -48,6 +48,7 @@ use crate::store::records::{
     AssetRecord, DocStatusRecord, DocumentRecord, LlmCacheEntry, StoredChunk, StoredEntity,
     StoredRelation, VectorRecord,
 };
+use crate::store::vector_ledger::VectorLedger;
 use crate::store::workspace::{
     chunk_analysis, chunk_meta, workspace_info, Workspace, WorkspaceInfo,
 };
@@ -572,6 +573,7 @@ impl Workspace {
         self.entities = source.entities.clone();
         self.relations = source.relations.clone();
         self.vectors = source.vectors.clone();
+        VectorLedger::of(&mut self.vector_ledger).forget();
         self.assets = Vec::with_capacity(source.assets.len());
         for asset in &source.assets {
             let mut asset = asset.clone();
@@ -631,6 +633,7 @@ fn from_loaded(
                 }
             }
             let qdrant = QdrantStore::connect(config, &collection)?;
+            let mut ledger = VectorLedger::default();
             loaded.vectors = if config.ann {
                 // Query-only mode: the candidate set is fetched after the query
                 // vector is known. `Workspace::ann_limit` marks the workspace
@@ -643,10 +646,15 @@ fn from_loaded(
                             visible_vector_ids(&loaded.chunks, &loaded.entities, &loaded.relations);
                         qdrant.load_visible(&ids)?
                     }
-                    None => qdrant.load()?,
+                    None => {
+                        let (vectors, loaded_ledger) = qdrant.load()?;
+                        ledger = loaded_ledger;
+                        vectors
+                    }
                 }
             };
             let mut workspace = build_workspace(store, loaded, as_of)?;
+            *VectorLedger::of(&mut workspace.vector_ledger) = ledger;
             if config.ann {
                 workspace.ann_limit = Some(config.ann_limit.max(1));
             }

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use crate::bm25::{Analysis, Bm25Index, Bm25Params};
 use crate::edition::{Date, DocumentMeta};
@@ -14,6 +14,7 @@ use crate::store::records::{
     AssetRecord, DocStatus, DocStatusRecord, DocumentRecord, LlmCacheEntry, StoredChunk,
     StoredEntity, StoredRelation, VectorRecord, Window,
 };
+use crate::store::vector_ledger::VectorLedger;
 
 /// Maximum cached answers kept per workspace.
 pub const MAX_LLM_CACHE_ENTRIES: usize = 5_000;
@@ -96,6 +97,9 @@ pub struct Workspace {
     pub(super) entities: Vec<StoredEntity>,
     pub(super) relations: Vec<StoredRelation>,
     pub(super) vectors: Vec<VectorRecord>,
+    /// What the vector store holds of `vectors`; every change of the list
+    /// goes through it.
+    pub(super) vector_ledger: Mutex<VectorLedger>,
     /// Binary assets (images) extracted from documents, content-addressed.
     pub(super) assets: Vec<AssetRecord>,
     pub(super) bm25: Bm25Index,
@@ -144,6 +148,7 @@ impl Workspace {
             entities,
             relations,
             vectors,
+            vector_ledger: Mutex::new(VectorLedger::default()),
             assets: Vec::new(),
             bm25,
             pipeline,
@@ -267,11 +272,7 @@ impl Workspace {
     ) -> Result<()> {
         self.entities.extend(entities);
         self.relations.extend(relations);
-        for vector in vectors {
-            self.vectors
-                .retain(|existing| !(existing.kind == vector.kind && existing.id == vector.id));
-            self.vectors.push(vector);
-        }
+        VectorLedger::of(&mut self.vector_ledger).put(&mut self.vectors, vectors);
         Ok(())
     }
 
@@ -796,11 +797,7 @@ impl Workspace {
             }
             self.relations.push(relation);
         }
-        for vector in vectors {
-            self.vectors
-                .retain(|existing| !(existing.kind == vector.kind && existing.id == vector.id));
-            self.vectors.push(vector);
-        }
+        VectorLedger::of(&mut self.vector_ledger).put(&mut self.vectors, vectors);
         self.record_processed_status(&document.id, &document.source);
         self.close_editions()?;
         Ok(())
@@ -1228,10 +1225,16 @@ impl Workspace {
             graph.save(&self.entities, &self.relations)?;
         }
         if let Some(qdrant) = &self.qdrant {
+            let windows = self.vector_windows(&self.vectors);
+            let mut ledger = self
+                .vector_ledger
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             qdrant.save(
                 &self.vectors,
-                self.vector_windows(&self.vectors),
+                &windows,
                 self.embedding_dimensions(),
+                &mut ledger,
             )?;
         }
         if let Some(store) = &self.postgres {

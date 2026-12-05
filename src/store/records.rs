@@ -272,7 +272,7 @@ pub struct StoredRelation {
 }
 
 /// Which store a vector belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VectorKind {
     /// Entity vector.

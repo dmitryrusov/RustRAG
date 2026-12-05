@@ -244,6 +244,26 @@ All notable changes to RustRAG are documented here.
   deleted. The old statement checked every name and, on a freshly written
   graph without statistics, ran as a nested loop over all edges.
 
+### Incremental save
+
+- A save of a workspace with Qdrant vectors no longer reads the collection
+  back. The workspace remembers the points it loaded or saved and sends only the
+  deleted points, the changed windows and the new points, after one exact count
+  that confirms nobody else changed the collection (otherwise the save compares
+  the whole collection as before). Adding a vector to a workspace no longer
+  scans the vector list once per added vector.
+- A save of a PostgreSQL graph no longer reads every stored key: the store plans
+  against the keys it loaded or saved, and inserts canonical names only for the
+  new rows. A new table `rustrag_graph_state` holds a version per workspace that
+  every save bumps; a version that moved (another process saved the graph) makes
+  the save read the keys again. The first save of a graph written by an older
+  release reads them once.
+- `ord` (the stored order of Qdrant points and graph rows) only has to increase
+  along the list now, it is no longer renumbered `0..n`: deleting the first
+  document moves no other point or row, and a new record takes the next free
+  number. Stored ordinals need no migration. A Qdrant scroll page holds 1024
+  points with vectors or 4096 payloads (was 256).
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the

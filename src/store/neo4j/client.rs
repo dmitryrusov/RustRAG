@@ -240,7 +240,13 @@ impl Client {
             let rows: Vec<Value> = entity_plan
                 .creates
                 .iter()
-                .map(|&ord| entity_value(&entities[ord], ord, &entity_keys[ord].0))
+                .map(|&index| {
+                    entity_value(
+                        &entities[index],
+                        entity_plan.ords[index] as usize,
+                        &entity_keys[index].0,
+                    )
+                })
                 .collect();
             statements.push(json!({
                 "statement": CREATE_OCCURRENCES,
@@ -251,7 +257,13 @@ impl Client {
             let rows: Vec<Value> = relation_plan
                 .creates
                 .iter()
-                .map(|&ord| relation_value(&relations[ord], ord, &relation_keys[ord].0))
+                .map(|&index| {
+                    relation_value(
+                        &relations[index],
+                        relation_plan.ords[index] as usize,
+                        &relation_keys[index].0,
+                    )
+                })
                 .collect();
             statements.push(json!({
                 "statement": CREATE_RELATIONS,
@@ -689,7 +701,8 @@ mod tests {
         assert!(unchanged_plan.creates.is_empty());
         assert!(unchanged_plan.moves.is_empty());
 
-        // Reordering the same content only moves the ordinals.
+        // Reordering the same content only moves the ordinals, and only of
+        // the records outside the longest run that is still in order.
         let two = keyed_entities(&[
             StoredEntity {
                 name: "Должник".into(),
@@ -721,7 +734,7 @@ mod tests {
         let move_plan = graph_keys::plan(&current, &reversed_keys);
         assert!(move_plan.deletes.is_empty());
         assert!(move_plan.creates.is_empty());
-        assert_eq!(move_plan.moves.len(), 2);
+        assert_eq!(move_plan.moves.len(), 1);
     }
 
     #[test]

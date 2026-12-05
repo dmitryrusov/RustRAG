@@ -3,8 +3,10 @@
 //! A local HTTP mock implements the subset of the Qdrant REST API used by the
 //! store and counts mutating requests. The test proves that saving an unchanged
 //! workspace sends no write, that one changed vector rewrites only that point,
-//! and that appending a vector adds exactly one point. No Qdrant server is
-//! required.
+//! and that appending a vector adds exactly one point. After a load or a save
+//! the store does not read the collection back: a save is one count plus the
+//! writes, and deleting the first document moves no other point. No Qdrant
+//! server is required.
 
 use std::fs;
 use std::path::PathBuf;
@@ -30,6 +32,8 @@ struct MockState {
     upsert_points: usize,
     delete_requests: usize,
     payload_requests: usize,
+    scroll_requests: usize,
+    count_requests: usize,
     /// Fields of the payload indexes created so far.
     indexes: Vec<String>,
 }
@@ -90,14 +94,27 @@ async fn put_index(
     Json(json!({ "result": true, "status": "ok", "time": 0.0 }))
 }
 
+async fn count(State(state): State<Shared>) -> Result<Json<Value>, StatusCode> {
+    let mut state = state.lock().unwrap();
+    state.count_requests += 1;
+    if state.dimension.is_none() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(json!({
+        "result": { "count": state.points.len() },
+        "status": "ok",
+        "time": 0.0
+    })))
+}
+
 async fn scroll(State(state): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
     let with_vector = body
         .get("with_vector")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let mut state = state.lock().unwrap();
+    state.scroll_requests += 1;
     let points: Vec<Value> = state
-        .lock()
-        .unwrap()
         .points
         .iter()
         .map(|point| {
@@ -197,6 +214,7 @@ impl Mock {
                 .route("/collections/{collection}/index", put(put_index))
                 .route("/collections/{collection}/points", put(upsert))
                 .route("/collections/{collection}/points/scroll", post(scroll))
+                .route("/collections/{collection}/points/count", post(count))
                 .route(
                     "/collections/{collection}/points/delete",
                     post(delete_points),
@@ -237,6 +255,27 @@ impl Mock {
 
     fn payload_requests(&self) -> usize {
         self.state.lock().unwrap().payload_requests
+    }
+
+    fn scroll_requests(&self) -> usize {
+        self.state.lock().unwrap().scroll_requests
+    }
+
+    fn count_requests(&self) -> usize {
+        self.state.lock().unwrap().count_requests
+    }
+
+    /// Payload `ord` by logical id.
+    fn ords(&self) -> std::collections::BTreeMap<String, u64> {
+        self.points()
+            .iter()
+            .map(|point| {
+                (
+                    point["payload"]["id"].as_str().unwrap().to_string(),
+                    point["payload"]["ord"].as_u64().unwrap(),
+                )
+            })
+            .collect()
     }
 
     fn indexes(&self) -> Vec<String> {
@@ -348,8 +387,10 @@ fn unchanged_save_writes_nothing_and_changes_stay_targeted() {
     assert_eq!(mock.mutations(), after_first, "unchanged save wrote");
     assert_eq!(mock.upsert_points(), 3);
 
-    // Changing the last vector rewrites only that point.
+    // Changing the last vector rewrites only that point, without reading the
+    // collection back: one count confirms it, then one upsert.
     let mut changed = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
+    let scrolls = mock.scroll_requests();
     changed
         .add_records(
             Vec::new(),
@@ -364,6 +405,11 @@ fn unchanged_save_writes_nothing_and_changes_stay_targeted() {
     changed.save().unwrap();
     assert_eq!(mock.upsert_points(), 4);
     assert_eq!(mock.delete_requests(), 0);
+    assert_eq!(
+        mock.scroll_requests(),
+        scrolls,
+        "the save read the collection"
+    );
 
     // Appending a vector adds exactly one point.
     changed
@@ -377,6 +423,7 @@ fn unchanged_save_writes_nothing_and_changes_stay_targeted() {
     assert_eq!(mock.upsert_points(), 5);
     assert_eq!(mock.delete_requests(), 0);
     assert_eq!(mock.points().len(), 4);
+    assert_eq!(mock.scroll_requests(), scrolls);
     drop(changed);
 
     let reopened = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
@@ -491,5 +538,165 @@ fn windows_reach_the_payload_and_a_closed_edition_rewrites_no_vector() {
         "a second sync is a no-op"
     );
     drop(reader);
+    let _ = fs::remove_dir_all(root);
+}
+
+/// One vector per chunk of the documents indexed so far.
+fn chunk_vectors(workspace: &Workspace) -> Vec<VectorRecord> {
+    workspace
+        .chunks()
+        .iter()
+        .enumerate()
+        .map(|(index, chunk)| vector(VectorKind::Chunk, &chunk.id, [index as f32, 1.0, 0.0]))
+        .collect()
+}
+
+#[test]
+fn deleting_the_first_document_moves_no_point() {
+    let mock = Mock::start();
+    let root = temp_root("delete-first");
+    let config = VectorStoreConfig::new(&mock.address).with_collection("rustrag_delete_first");
+
+    let mut workspace = Workspace::create_with_vectors(&root, Some(&config)).unwrap();
+    for (text, name) in [
+        ("Первый документ про лестницы и перила.", "one.txt"),
+        ("Второй документ про окна и двери.", "two.txt"),
+        ("Третий документ про кровлю и водосток.", "three.txt"),
+    ] {
+        index_document(
+            &mut workspace,
+            text,
+            name,
+            DocumentMeta::default(),
+            &analyzer(),
+            &options(),
+        )
+        .unwrap();
+    }
+    let vectors = chunk_vectors(&workspace);
+    workspace
+        .add_records(Vec::new(), Vec::new(), vectors)
+        .unwrap();
+    workspace.save().unwrap();
+    let before = mock.ords();
+    assert_eq!(before.len(), workspace.chunks().len());
+    drop(workspace);
+
+    let mut workspace = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
+    let scrolls = mock.scroll_requests();
+    let counts = mock.count_requests();
+    let upserts = mock.upsert_points();
+    let first = workspace.documents()[0].id.clone();
+    let gone: Vec<String> = workspace
+        .chunks()
+        .iter()
+        .filter(|chunk| chunk.document_id == first)
+        .map(|chunk| chunk.id.clone())
+        .collect();
+    assert!(!gone.is_empty());
+    workspace.remove_documents(&[first]).unwrap();
+    workspace.save().unwrap();
+
+    assert_eq!(mock.upsert_points(), upserts, "a kept point was rewritten");
+    assert_eq!(
+        mock.scroll_requests(),
+        scrolls,
+        "the save read the collection"
+    );
+    assert_eq!(mock.count_requests(), counts + 1);
+    let after = mock.ords();
+    for id in &gone {
+        assert!(!after.contains_key(id), "{id} is still stored");
+    }
+    for (id, ord) in &after {
+        assert_eq!(before.get(id), Some(ord), "{id} moved");
+    }
+
+    // A document indexed next takes the numbers after the last kept point.
+    index_document(
+        &mut workspace,
+        "Четвёртый документ про фундамент.",
+        "four.txt",
+        DocumentMeta::default(),
+        &analyzer(),
+        &options(),
+    )
+    .unwrap();
+    let added: Vec<VectorRecord> = chunk_vectors(&workspace)
+        .into_iter()
+        .filter(|record| !after.contains_key(&record.id))
+        .collect();
+    workspace
+        .add_records(Vec::new(), Vec::new(), added)
+        .unwrap();
+    workspace.save().unwrap();
+    let last = after.values().max().copied().unwrap();
+    let next = mock.ords();
+    assert!(next
+        .iter()
+        .filter(|(id, _)| !after.contains_key(*id))
+        .all(|(_, ord)| *ord > last));
+    drop(workspace);
+
+    // The reopened order is the workspace order.
+    let reopened = Workspace::open_with_vectors(&root, Some(&config)).unwrap();
+    let chunk_order: Vec<&str> = reopened
+        .chunks()
+        .iter()
+        .map(|chunk| chunk.id.as_str())
+        .collect();
+    let vector_order: Vec<&str> = reopened
+        .vectors()
+        .iter()
+        .map(|record| record.id.as_str())
+        .collect();
+    assert_eq!(vector_order, chunk_order);
+    drop(reopened);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_collection_changed_elsewhere_is_compared_in_full() {
+    let mock = Mock::start();
+    let root = temp_root("changed-elsewhere");
+    let config = VectorStoreConfig::new(&mock.address).with_collection("rustrag_elsewhere");
+
+    let mut workspace = Workspace::create_with_vectors(&root, Some(&config)).unwrap();
+    workspace
+        .add_records(
+            Vec::new(),
+            Vec::new(),
+            vec![
+                vector(VectorKind::Entity, "a", [1.0, 0.0, 0.0]),
+                vector(VectorKind::Entity, "b", [0.0, 1.0, 0.0]),
+            ],
+        )
+        .unwrap();
+    workspace.save().unwrap();
+
+    // Another process deletes a point behind the workspace's back.
+    mock.state
+        .lock()
+        .unwrap()
+        .points
+        .retain(|point| point["payload"]["id"] != "a");
+    let scrolls = mock.scroll_requests();
+    workspace
+        .add_records(
+            Vec::new(),
+            Vec::new(),
+            vec![vector(VectorKind::Entity, "c", [0.0, 0.0, 1.0])],
+        )
+        .unwrap();
+    workspace.save().unwrap();
+    assert_eq!(
+        mock.scroll_requests(),
+        scrolls + 1,
+        "the count mismatch is not noticed"
+    );
+    let ords = mock.ords();
+    assert_eq!(ords.keys().collect::<Vec<_>>(), ["a", "b", "c"]);
+    assert!(ords["a"] < ords["b"] && ords["b"] < ords["c"]);
+    drop(workspace);
     let _ = fs::remove_dir_all(root);
 }

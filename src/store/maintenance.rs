@@ -17,6 +17,7 @@ use crate::bm25::{Analyzer, Bm25Index, Bm25Params};
 use crate::error::{Error, Result};
 use crate::pipeline::{relation_vector_id, LocalEmbedder};
 use crate::store::records::{StoredEntity, StoredRelation, VectorKind, VectorRecord};
+use crate::store::vector_ledger::VectorLedger;
 use crate::store::workspace::{chunk_analysis, chunk_meta, Workspace};
 
 /// What a delete or clear removed.
@@ -289,6 +290,7 @@ impl Workspace {
         self.entities.clear();
         self.relations.clear();
         self.vectors.clear();
+        VectorLedger::of(&mut self.vector_ledger).forget();
         self.assets.clear();
         self.bm25 = Bm25Index::new(Bm25Params::legal());
         Ok(report)
@@ -348,8 +350,9 @@ impl Workspace {
             }
             self.relations
                 .retain(|relation| relation.src != relation.tgt);
-            self.vectors
-                .retain(|vector| !(vector.kind == VectorKind::Entity && vector.id == name));
+            VectorLedger::of(&mut self.vector_ledger).retain(&mut self.vectors, |vector| {
+                !(vector.kind == VectorKind::Entity && vector.id == name)
+            });
             self.prune_relation_vectors();
         }
         let final_name = target.unwrap_or(name).to_string();
@@ -566,8 +569,9 @@ impl Workspace {
         self.relations
             .retain(|relation| relation.src != name && relation.tgt != name);
         report.relations = relations_before - self.relations.len();
-        self.vectors
-            .retain(|vector| !(vector.kind == VectorKind::Entity && vector.id == name));
+        VectorLedger::of(&mut self.vector_ledger).retain(&mut self.vectors, |vector| {
+            !(vector.kind == VectorKind::Entity && vector.id == name)
+        });
         self.prune_relation_vectors();
         Ok(report)
     }
@@ -665,8 +669,9 @@ impl Workspace {
         }
         self.relations
             .retain(|relation| relation.src != relation.tgt);
-        self.vectors
-            .retain(|vector| !(vector.kind == VectorKind::Entity && names.contains(&vector.id)));
+        VectorLedger::of(&mut self.vector_ledger).retain(&mut self.vectors, |vector| {
+            !(vector.kind == VectorKind::Entity && names.contains(&vector.id))
+        });
         self.prune_relation_vectors();
         self.reembed_entity(target, analyzer, embedder);
         self.reembed_relations_touching(target, analyzer, embedder);
@@ -739,13 +744,14 @@ impl Workspace {
     }
 
     fn upsert_vector(&mut self, kind: VectorKind, id: &str, vector: Vec<f32>) {
-        self.vectors
-            .retain(|existing| !(existing.kind == kind && existing.id == id));
-        self.vectors.push(VectorRecord {
-            kind,
-            id: id.to_string(),
-            vector,
-        });
+        VectorLedger::of(&mut self.vector_ledger).put(
+            &mut self.vectors,
+            vec![VectorRecord {
+                kind,
+                id: id.to_string(),
+                vector,
+            }],
+        );
     }
 
     /// Replace or insert precomputed vectors by `(kind, id)`.
@@ -755,9 +761,7 @@ impl Workspace {
     /// for the keys matching the graph records that were just edited; stale
     /// relation vectors are pruned by the edit itself.
     pub fn put_vectors(&mut self, vectors: Vec<VectorRecord>) {
-        for vector in vectors {
-            self.upsert_vector(vector.kind, &vector.id, vector.vector);
-        }
+        VectorLedger::of(&mut self.vector_ledger).put(&mut self.vectors, vectors);
     }
 
     fn prune_relation_vectors(&mut self) {
@@ -766,8 +770,9 @@ impl Workspace {
             .iter()
             .map(|relation| relation_vector_id(&relation.src, &relation.tgt))
             .collect();
-        self.vectors
-            .retain(|vector| vector.kind != VectorKind::Relation || ids.contains(&vector.id));
+        VectorLedger::of(&mut self.vector_ledger).retain(&mut self.vectors, |vector| {
+            vector.kind != VectorKind::Relation || ids.contains(&vector.id)
+        });
     }
 
     fn reembed_relations_touching(
@@ -807,7 +812,9 @@ impl Workspace {
             .collect();
         let chunk_ids: HashSet<&str> = self.chunks.iter().map(|chunk| chunk.id.as_str()).collect();
         let before = self.vectors.len();
-        self.vectors.retain(|vector| match vector.kind {
+        VectorLedger::of(&mut self.vector_ledger).retain(&mut self.vectors, |vector| match vector
+            .kind
+        {
             VectorKind::Entity => entity_names.contains(vector.id.as_str()),
             VectorKind::Relation => relation_ids.contains(&vector.id),
             VectorKind::Chunk => chunk_ids.contains(vector.id.as_str()),

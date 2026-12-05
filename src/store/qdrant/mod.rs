@@ -7,11 +7,13 @@
 //!
 //! Each workspace owns one collection (`<prefix>_<slug>`), stored in the
 //! workspace metadata so renaming the directory does not orphan the points.
-//! `save` compares the stored payload hashes with the workspace and upserts only
-//! new or changed points, deletes points whose id disappeared and re-upserts
-//! points whose insertion order moved. An unchanged save sends no mutating
-//! request. Qdrant has no cross-point transaction, so a concurrent reader may
-//! see a partially updated collection.
+//! `save` sends the difference since the last load or save, which the
+//! workspace tracks in a [`VectorLedger`]: deleted points, changed windows and
+//! appended points, after one exact count that confirms nobody else changed
+//! the collection. Without a ledger, or when the count differs, it compares
+//! the stored payload hashes with the workspace instead. An unchanged save
+//! sends no request. Qdrant has no cross-point transaction, so a concurrent
+//! reader may see a partially updated collection.
 //!
 //! The API key comes from `RUSTRAG_QDRANT_API_KEY` on the CLI path and is never
 //! printed: [`QdrantStore::location`] shows the redacted URL and the collection
@@ -37,8 +39,12 @@ use std::thread::JoinHandle;
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::{HashMap, HashSet};
+
 use crate::error::{Error, Result};
-use crate::store::records::VectorRecord;
+use crate::store::ordinals;
+use crate::store::records::{VectorKind, VectorRecord, Window};
+use crate::store::vector_ledger::{LedgerState, StoredPoint, VectorLedger};
 use crate::store::workspace::Workspace;
 
 /// Default number of ANN candidates requested per query vector.
@@ -232,9 +238,18 @@ impl QdrantStore {
         &self.collection
     }
 
-    /// Read every vector, ordered by the stored insertion index.
-    pub(super) fn load(&self) -> Result<Vec<VectorRecord>> {
-        self.ask(client::Command::Load)
+    /// Read every vector, ordered by the stored insertion index, with the
+    /// ledger a later save starts from.
+    pub(super) fn load(&self) -> Result<(Vec<VectorRecord>, VectorLedger)> {
+        let loaded = self.ask(client::Command::Load)?;
+        let ledger = match loaded.stored {
+            Some(stored) => {
+                let count = stored.len() as u64;
+                VectorLedger::known(stored, count)
+            }
+            None => VectorLedger::default(),
+        };
+        Ok((loaded.records, ledger))
     }
 
     /// Read only vectors whose logical id is visible, ordered like [`load`].
@@ -290,20 +305,186 @@ impl QdrantStore {
         self.ask(|reply| client::Command::SearchWithin(vector, kind, ids, limit, reply))
     }
 
-    /// Reconcile the collection with `vectors`.
+    /// Reconcile the collection with `vectors`; `windows` is parallel to them.
     ///
     /// Only new or changed points are upserted, and points whose logical id
-    /// disappeared are deleted; an unchanged workspace issues no write. A
+    /// disappeared are deleted; an unchanged workspace issues no request. A
     /// point whose window alone changed gets a payload update, not an upsert.
-    /// `windows` is parallel to `vectors`.
+    /// With a known `ledger` the cost follows the changes; the ledger is
+    /// updated to the saved state, or forgotten when the save failed.
     pub(super) fn save(
         &self,
         vectors: &[VectorRecord],
-        windows: Vec<crate::store::records::Window>,
+        windows: &[Window],
         dimension: Option<usize>,
+        ledger: &mut VectorLedger,
     ) -> Result<()> {
-        let vectors = vectors.to_vec();
-        self.ask(|reply| client::Command::Save(vectors, windows, dimension, reply))
+        let result = self.save_tracked(vectors, windows, dimension, ledger);
+        if result.is_err() {
+            ledger.forget();
+        }
+        result
+    }
+
+    fn save_tracked(
+        &self,
+        vectors: &[VectorRecord],
+        windows: &[Window],
+        dimension: Option<usize>,
+        ledger: &mut VectorLedger,
+    ) -> Result<()> {
+        if windows.len() != vectors.len() {
+            return Err(Error::Message(format!(
+                "qdrant: {} windows for {} vectors",
+                windows.len(),
+                vectors.len()
+            )));
+        }
+        let Some(size) = vector_size(vectors, dimension)? else {
+            // No vectors: drop stale points, but keep the collection and its
+            // dimension so a re-embedding does not need to recreate it.
+            self.ask(client::Command::Clear)?;
+            *ledger = VectorLedger::known(Vec::new(), 0);
+            return Ok(());
+        };
+        if let Some(state) = ledger.state() {
+            if let Some(next) = self.save_changes(vectors, windows, size, state)? {
+                *ledger = next;
+                return Ok(());
+            }
+        }
+        *ledger = self.save_all(vectors, windows, size)?;
+        Ok(())
+    }
+
+    /// Write what changed since the ledger's state; `None` when the collection
+    /// no longer holds the points the ledger counts.
+    fn save_changes(
+        &self,
+        vectors: &[VectorRecord],
+        windows: &[Window],
+        size: usize,
+        state: &LedgerState,
+    ) -> Result<Option<VectorLedger>> {
+        let prefix = state.stored.len();
+        if prefix > vectors.len() {
+            return Ok(None);
+        }
+        // A removed key that is appended again is overwritten by its upsert.
+        let appended: HashSet<(VectorKind, &str)> = vectors[prefix..]
+            .iter()
+            .map(|record| (record.kind, record.id.as_str()))
+            .collect();
+        let deletes: Vec<String> = state
+            .removed
+            .iter()
+            .filter(|(kind, id)| !appended.contains(&(*kind, id.as_str())))
+            .map(|(kind, id)| client::point_id(*kind, id))
+            .collect();
+        let mut stored = Vec::with_capacity(vectors.len());
+        let mut moved_windows = Vec::new();
+        for (index, point) in state.stored.iter().enumerate() {
+            let window = client::stored_window(&windows[index]);
+            if point.window != Some(window) {
+                let record = &vectors[index];
+                moved_windows.push((client::point_id(record.kind, &record.id), window));
+            }
+            stored.push(StoredPoint {
+                ord: point.ord,
+                window: Some(window),
+            });
+        }
+        let first = state.stored.last().map_or(0, |point| point.ord + 1);
+        let mut upserts = Vec::with_capacity(vectors.len() - prefix);
+        for (offset, record) in vectors[prefix..].iter().enumerate() {
+            let ord = first + offset as u64;
+            let window = client::stored_window(&windows[prefix + offset]);
+            upserts.push((record.clone(), ord, window));
+            stored.push(StoredPoint {
+                ord,
+                window: Some(window),
+            });
+        }
+        let count = state.count - state.removed.len() as u64 + upserts.len() as u64;
+        if deletes.is_empty() && upserts.is_empty() && moved_windows.is_empty() {
+            return Ok(Some(VectorLedger::known(stored, count)));
+        }
+        let request = client::ApplyRequest {
+            expect_count: Some(state.count),
+            size,
+            deletes,
+            upserts,
+            windows: moved_windows,
+        };
+        if !self.ask(|reply| client::Command::Apply(Box::new(request), reply))? {
+            return Ok(None);
+        }
+        Ok(Some(VectorLedger::known(stored, count)))
+    }
+
+    /// Compare the stored payloads with `vectors` and write the difference.
+    fn save_all(
+        &self,
+        vectors: &[VectorRecord],
+        windows: &[Window],
+        size: usize,
+    ) -> Result<VectorLedger> {
+        let states = self.ask(client::Command::States)?;
+        let existing: HashMap<(VectorKind, &str), &client::PointState> = states
+            .iter()
+            .map(|state| ((state.kind, state.id.as_str()), state))
+            .collect();
+        let desired: HashSet<(VectorKind, &str)> = vectors
+            .iter()
+            .map(|record| (record.kind, record.id.as_str()))
+            .collect();
+        let current: Vec<Option<u64>> = vectors
+            .iter()
+            .map(|record| {
+                existing
+                    .get(&(record.kind, record.id.as_str()))
+                    .filter(|state| {
+                        state.hash.as_deref() == Some(client::vector_hash(record).as_str())
+                    })
+                    .map(|state| state.ord)
+            })
+            .collect();
+        let ords = ordinals::assign(&current);
+        let mut upserts = Vec::new();
+        let mut moved_windows = Vec::new();
+        let mut stored = Vec::with_capacity(vectors.len());
+        for (index, record) in vectors.iter().enumerate() {
+            let window = client::stored_window(&windows[index]);
+            let ord = ords[index];
+            if current[index] == Some(ord) {
+                let state = existing[&(record.kind, record.id.as_str())];
+                if state.window != Some(window) {
+                    moved_windows.push((state.uuid.clone(), window));
+                }
+            } else {
+                upserts.push((record.clone(), ord, window));
+            }
+            stored.push(StoredPoint {
+                ord,
+                window: Some(window),
+            });
+        }
+        let deletes: Vec<String> = states
+            .iter()
+            .filter(|state| !desired.contains(&(state.kind, state.id.as_str())))
+            .map(|state| state.uuid.clone())
+            .collect();
+        if !deletes.is_empty() || !upserts.is_empty() || !moved_windows.is_empty() {
+            let request = client::ApplyRequest {
+                expect_count: None,
+                size,
+                deletes,
+                upserts,
+                windows: moved_windows,
+            };
+            self.ask(|reply| client::Command::Apply(Box::new(request), reply))?;
+        }
+        Ok(VectorLedger::known(stored, vectors.len() as u64))
     }
 
     /// Write the windows of the listed points that are stored, without their
@@ -352,6 +533,27 @@ impl Drop for QdrantStore {
             let _ = handle.join();
         }
     }
+}
+
+/// The common dimension of `vectors`, checked against the configured one;
+/// `None` without vectors.
+fn vector_size(vectors: &[VectorRecord], dimension: Option<usize>) -> Result<Option<usize>> {
+    let Some(size) = vectors.first().map(|record| record.vector.len()) else {
+        return Ok(None);
+    };
+    if let Some(expected) = dimension {
+        if size != expected {
+            return Err(Error::Message(format!(
+                "qdrant: workspace vectors have dimension {size}, collection expects {expected}"
+            )));
+        }
+    }
+    if vectors.iter().any(|record| record.vector.len() != size) {
+        return Err(Error::Message(
+            "qdrant: workspace vectors have mixed dimensions".into(),
+        ));
+    }
+    Ok(Some(size))
 }
 
 fn validate_prefix(prefix: &str) -> Result<()> {
