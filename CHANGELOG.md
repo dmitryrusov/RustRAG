@@ -329,6 +329,16 @@ All notable changes to RustRAG are documented here.
   (`MongoSource`, `migrate_mongodb`). The packages, the release build in CI and
   `packaging/*` enable both; CI also tests with the features on.
 
+### Windows executable
+
+- `rustrag.exe` carries version information (product, version, description,
+  copyright) and an application manifest (no elevation, Windows 7 to 11, long
+  paths). `build.rs` writes them from the package version and compiles them
+  with `rc.exe` of the Windows SDK; it adds no dependencies and leaves other
+  targets alone. Without `rc.exe` the build goes on with a warning;
+  `RUSTRAG_REQUIRE_RESOURCES=1` (the Windows release build and CI) makes that an
+  error. An executable without them is what antivirus heuristics distrust most.
+
 ### Small fixes
 
 - The reranker takes at most 256 candidates per call. With more candidates the

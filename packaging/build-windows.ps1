@@ -17,6 +17,9 @@ Set-Location $root
 $version = (Select-String -Path "Cargo.toml" -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 Write-Host "building rustrag $version for Windows x64"
 
+# The release exe must carry its version information and manifest (build.rs):
+# a missing rc.exe is an error here, not a warning.
+$env:RUSTRAG_REQUIRE_RESOURCES = "1"
 cargo build --offline --release --features migrate-mongodb,migrate-parquet
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
@@ -44,6 +47,10 @@ try {
     $reported = & .\rustrag.exe --version
     if ($LASTEXITCODE -ne 0) { throw "rustrag --version failed" }
     Write-Host "version: $reported"
+    $info = (Get-Item .\rustrag.exe).VersionInfo
+    if ($info.ProductVersion -ne $version -or $info.ProductName -ne "RustRAG") {
+        throw "rustrag.exe has no version information (ProductVersion '$($info.ProductVersion)')"
+    }
 
     $sample = Join-Path $verify "sample.txt"
     Set-Content -Path $sample -Encoding utf8 -Value "RustRAG portable archive smoke test. The quick brown fox jumps over the lazy dog."

@@ -35,6 +35,9 @@ jobs:
       - name: Doc tests
         run: cargo test --doc
       - name: Release build
+        env:
+          # The Windows exe must carry its version information and manifest.
+          RUSTRAG_REQUIRE_RESOURCES: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
         run: cargo build --release --features migrate-mongodb,migrate-parquet
 
   package:
