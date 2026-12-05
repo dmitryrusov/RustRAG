@@ -50,7 +50,9 @@ mod fileio;
 mod jobs;
 mod ldap;
 mod limiter;
+mod probe;
 mod readonly;
+mod serversettings;
 mod settings;
 mod users;
 mod webui;
@@ -59,6 +61,7 @@ use cache::{AnnCache, Freshness, SnapshotCache, VisibleCache, WorkspaceHandle, F
 pub(crate) use error::ApiError;
 pub(crate) use jobs::PipelineSnapshot;
 pub use ldap::{LdapConfig, LdapFailure, LdapUser};
+pub use serversettings::prepare_args as prepare_server_args;
 
 /// Read the optional server token from `RUSTRAG_API_TOKEN` or
 /// `RUSTRAG_API_TOKEN_FILE` (first non-empty line).
@@ -195,8 +198,8 @@ impl AppState {
                 std::path::PathBuf::from("users.json"),
             ))),
             login_limiter: Arc::new(limiter::AttemptLimiter::new(
-                10,
-                std::time::Duration::from_secs(6),
+                env_number("RUSTRAG_LOGIN_ATTEMPTS", 10, 1, 1000) as u32,
+                std::time::Duration::from_secs(env_number("RUSTRAG_LOGIN_REFILL_SECS", 6, 1, 3600)),
             )),
             pipeline: Arc::new(jobs::PipelineQueue::new()),
             parser: Arc::new(crate::parse::ParserConfig::default()),
@@ -632,6 +635,15 @@ impl AppState {
     }
 }
 
+/// A whole number from the environment inside `min..=max`, else `default`.
+fn env_number(name: &str, default: u64, min: u64, max: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| (min..=max).contains(value))
+        .unwrap_or(default)
+}
+
 /// Build the router for `state`.
 pub fn router(state: AppState) -> Router {
     let body_limit_mb = std::env::var("RUSTRAG_BODY_LIMIT_MB")
@@ -663,6 +675,13 @@ pub fn router(state: AppState) -> Router {
             "/settings",
             get(admin::get_settings).put(admin::put_settings),
         )
+        .route(
+            "/settings/server",
+            get(admin::get_server_settings).put(admin::put_server_settings),
+        )
+        .route("/settings/server/check", post(admin::check_server_settings))
+        .route("/settings/server/probe", post(admin::probe_server))
+        .route("/admin/restart", post(admin::restart_server))
         .route(
             "/admin/users",
             get(admin::list_users).post(admin::create_user),
@@ -741,10 +760,14 @@ async fn shutdown_signal() {
         tokio::select! {
             () = interrupt => {}
             () = terminate => {}
+            () = serversettings::restart_requested() => {}
         }
     }
     #[cfg(not(unix))]
-    interrupt.await;
+    tokio::select! {
+        () = interrupt => {}
+        () = serversettings::restart_requested() => {}
+    }
 }
 
 /// Serve the API on `address` until SIGTERM or Ctrl+C.

@@ -166,6 +166,8 @@ services:
         condition: service_healthy
     environment:
       RUSTRAG_DATA_DIR: /data/workspaces
+      # Сервер под restart: unless-stopped: кнопка «Перезапустить» на странице настроек работает.
+      RUSTRAG_RESTART_SUPERVISED: "1"
       # Токен API (>= 16 символов) или файл с ним (смонтированный secret).
       # Пусто — авторизация выключена, /settings и /admin/users закрыты (403).
       RUSTRAG_API_TOKEN: ${RUSTRAG_API_TOKEN:-}
@@ -182,6 +184,7 @@ services:
       RUSTRAG_LDAP_USERNAME_ATTR: ${RUSTRAG_LDAP_USERNAME_ATTR:-}
       RUSTRAG_LDAP_ADMIN_GROUPS: ${RUSTRAG_LDAP_ADMIN_GROUPS:-}
       RUSTRAG_LDAP_VIEWER_GROUPS: ${RUSTRAG_LDAP_VIEWER_GROUPS:-}
+      RUSTRAG_LDAP_GROUP_RULES_FILE: ${RUSTRAG_LDAP_GROUP_RULES_FILE:-}
       # Чистый воркспейс под новый индекс полного корпуса. Создаётся
       # entrypoint'ом при первом старте с Qdrant и PostgreSQL.
       RUSTRAG_DEFAULT_WORKSPACE: ${RUSTRAG_WORKSPACE:-gost}
@@ -290,6 +293,8 @@ services:
         condition: service_healthy
     environment:
       RUSTRAG_DATA_DIR: /data/workspaces
+      # Сервер под restart: unless-stopped: кнопка «Перезапустить» на странице настроек работает.
+      RUSTRAG_RESTART_SUPERVISED: "1"
       RUSTRAG_DEFAULT_WORKSPACE: gost
       # Граф: PostgreSQL, учётные данные в --graph-url.
       RUSTRAG_LLM_BASE_URL: ${RUSTRAG_LLM_BASE_URL:-http://llm:8080/v1}
@@ -341,6 +346,8 @@ services:
         condition: service_healthy
     environment:
       RUSTRAG_DATA_DIR: /data/workspaces
+      # Сервер под restart: unless-stopped: кнопка «Перезапустить» на странице настроек работает.
+      RUSTRAG_RESTART_SUPERVISED: "1"
       RUSTRAG_DEFAULT_WORKSPACE: ${RUSTRAG_GRAPH_WORKSPACE:-gost}
       # Граф: PostgreSQL, учётные данные в --graph-url.
     command:
@@ -415,6 +422,8 @@ services:
       - "127.0.0.1:18088:8080"
     environment:
       RUSTRAG_DATA_DIR: /data/workspaces
+      # Сервер под restart: unless-stopped: кнопка «Перезапустить» на странице настроек работает.
+      RUSTRAG_RESTART_SUPERVISED: "1"
       RUSTRAG_DEFAULT_WORKSPACE: demo
       RUSTRAG_API_TOKEN_FILE: /run/secrets/api-token
       RUSTRAG_LDAP_URL: ldap://openldap:389
@@ -423,12 +432,15 @@ services:
       RUSTRAG_LDAP_USER_BASE: ou=people,dc=rustrag,dc=test
       RUSTRAG_LDAP_ADMIN_GROUPS: cn=rustrag-admins,ou=groups,dc=rustrag,dc=test
       RUSTRAG_LDAP_VIEWER_GROUPS: cn=rustrag-readers,ou=groups,dc=rustrag,dc=test
+      # Права на воркспейсы по группам (rustrag-readers, -notes, -team-a).
+      RUSTRAG_LDAP_GROUP_RULES_FILE: /etc/rustrag/ldap-group-rules.json
     security_opt:
       - no-new-privileges:true
     volumes:
       - rustrag-ldap-data:/data/workspaces
       - ./ldap/.generated/api-token:/run/secrets/api-token:ro
       - ./ldap/.generated/bind:/run/secrets/bind:ro
+      - ./ldap/group-rules.json:/etc/rustrag/ldap-group-rules.json:ro
     networks:
       - default
 

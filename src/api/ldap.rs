@@ -17,7 +17,15 @@
 //! | `RUSTRAG_LDAP_GROUP_BASE`, `RUSTRAG_LDAP_GROUP_FILTER` | search of groups by member, default filter `(&(objectClass=groupOfNames)(member={dn}))` |
 //! | `RUSTRAG_LDAP_ADMIN_GROUPS`, `RUSTRAG_LDAP_VIEWER_GROUPS` | group DNs separated by `;` |
 //! | `RUSTRAG_LDAP_DEFAULT_ROLE` | `viewer` or `none` for a user in none of the groups |
+//! | `RUSTRAG_LDAP_GROUP_RULES_FILE`, `RUSTRAG_LDAP_GROUP_RULES` | JSON list of `{"group": DN or "*", "access": [workspace rules]}`: the workspace rules a group gives; see below |
 //! | `RUSTRAG_LDAP_TIMEOUT_SECS` | per sign-in limit, default 10 |
+//!
+//! Workspace rules come from the groups too: every group of the person that is
+//! listed in the rules adds its rules (`*` as the group is everybody who signs
+//! in), and rules for one workspace pattern are merged by taking each flag that
+//! any of them gives. The result replaces the rules stored for the account at
+//! every sign-in, so the directory is the only place to change them; an account
+//! in no listed group keeps the access of its role.
 //!
 //! A sign-in finds the user, then binds as that user with the password the
 //! person typed; the directory decides whether it is right. An empty password
@@ -35,7 +43,7 @@ use ldap3::{
     dn_escape, ldap_escape, LdapConnAsync, LdapConnSettings, LdapError, Scope, SearchEntry,
 };
 
-use super::users::{validate_username, Role};
+use super::users::{validate_grants, validate_username, Grant, Role};
 use crate::error::{Error, Result};
 
 const DEFAULT_USER_FILTER: &str = "(&(objectClass=inetOrgPerson)(uid={username}))";
@@ -54,6 +62,9 @@ pub struct LdapUser {
     pub role: Role,
     /// Distinguished name in the directory.
     pub dn: String,
+    /// Workspace rules the groups give; `None` when no group rules are set up,
+    /// so the rules stored for the account stay as they are.
+    pub access: Option<Vec<Grant>>,
 }
 
 /// Why a sign-in did not succeed.
@@ -83,7 +94,55 @@ pub struct LdapConfig {
     admin_groups: Vec<String>,
     viewer_groups: Vec<String>,
     default_role: Option<Role>,
+    group_rules: Vec<GroupRule>,
     timeout: Duration,
+}
+
+/// The workspace rules one group gives.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GroupRule {
+    /// Normalized group DN, or `*` for every signed-in person.
+    group: String,
+    access: Vec<Grant>,
+}
+
+#[derive(serde::Deserialize)]
+struct GroupRuleSpec {
+    group: String,
+    #[serde(default)]
+    access: Vec<Grant>,
+}
+
+/// Parse and check the JSON list of group rules.
+fn parse_group_rules(text: &str) -> Result<Vec<GroupRule>> {
+    let specs: Vec<GroupRuleSpec> = serde_json::from_str(text).map_err(|error| {
+        Error::Message(format!(
+            "RUSTRAG_LDAP_GROUP_RULES is not a list of group rules: {error}"
+        ))
+    })?;
+    let mut seen = std::collections::HashSet::new();
+    let mut rules = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let group = if spec.group.trim() == "*" {
+            "*".to_string()
+        } else {
+            normalize_dn(&spec.group)
+        };
+        if group.is_empty() {
+            return Err(Error::Message("a group rule has no group".into()));
+        }
+        if !seen.insert(group.clone()) {
+            return Err(Error::Message(format!(
+                "group {:?} has two entries in the group rules",
+                spec.group
+            )));
+        }
+        rules.push(GroupRule {
+            group,
+            access: validate_grants(spec.access)?,
+        });
+    }
+    Ok(rules)
 }
 
 impl std::fmt::Debug for LdapConfig {
@@ -235,6 +294,18 @@ impl LdapConfig {
             Some(value) => Some(value),
             None => Some("memberOf".to_string()),
         };
+        let group_rules = match (var("GROUP_RULES"), var("GROUP_RULES_FILE")) {
+            (Some(text), _) => parse_group_rules(&text)?,
+            (None, Some(path)) => {
+                let text = std::fs::read_to_string(&path).map_err(|error| {
+                    Error::Message(format!(
+                        "cannot read RUSTRAG_LDAP_GROUP_RULES_FILE {path}: {error}"
+                    ))
+                })?;
+                parse_group_rules(&text)?
+            }
+            (None, None) => Vec::new(),
+        };
         let timeout = var("TIMEOUT_SECS")
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|seconds| (1..=120).contains(seconds))
@@ -255,6 +326,7 @@ impl LdapConfig {
             admin_groups,
             viewer_groups,
             default_role,
+            group_rules,
             timeout,
         }))
     }
@@ -262,6 +334,41 @@ impl LdapConfig {
     /// Directory address, without any secret.
     pub fn url(&self) -> &str {
         &self.url
+    }
+
+    /// Whether the workspace rules of directory accounts come from the groups.
+    pub(crate) fn manages_access(&self) -> bool {
+        !self.group_rules.is_empty()
+    }
+
+    /// The workspace rules the groups give: each listed group adds its rules and
+    /// rules for one pattern are merged flag by flag. `None` when no group rules
+    /// are set up.
+    pub(crate) fn rules_for(&self, groups: &[String]) -> Option<Vec<Grant>> {
+        if !self.manages_access() {
+            return None;
+        }
+        let member: Vec<String> = groups.iter().map(|group| normalize_dn(group)).collect();
+        let mut merged: std::collections::BTreeMap<String, Grant> =
+            std::collections::BTreeMap::new();
+        for rule in &self.group_rules {
+            if rule.group != "*" && !member.contains(&rule.group) {
+                continue;
+            }
+            for grant in &rule.access {
+                let entry = merged
+                    .entry(grant.workspace.clone())
+                    .or_insert_with(|| Grant {
+                        workspace: grant.workspace.clone(),
+                        ..Grant::default()
+                    });
+                entry.create |= grant.create;
+                entry.read |= grant.read;
+                entry.update |= grant.update;
+                entry.delete |= grant.delete;
+            }
+        }
+        Some(merged.into_values().collect())
     }
 
     /// The role the groups give; `None` when the person may not sign in.
@@ -278,6 +385,68 @@ impl LdapConfig {
             Some(Role::Viewer)
         } else {
             self.default_role
+        }
+    }
+
+    /// Reach the directory the way a sign-in does: connect (with TLS as set),
+    /// bind as the service account when there is one, and read the user base.
+    /// Nobody signs in. The answer is a sentence for the settings page.
+    pub async fn check(&self) -> std::result::Result<String, String> {
+        let work = async {
+            let settings = LdapConnSettings::new()
+                .set_conn_timeout(self.timeout)
+                .set_starttls(self.starttls)
+                .set_no_tls_verify(self.tls_insecure);
+            let (connection, mut ldap) = LdapConnAsync::with_settings(settings, &self.url)
+                .await
+                .map_err(|error| format!("нет соединения с каталогом: {error}"))?;
+            ldap3::drive!(connection);
+            let result = async {
+                let mut notes = vec![if self.starttls {
+                    "StartTLS включён"
+                } else if self.url.starts_with("ldaps://") {
+                    "TLS (ldaps)"
+                } else {
+                    "без шифрования"
+                }];
+                if let (Some(dn), Some(secret)) = (&self.bind_dn, &self.bind_password) {
+                    match bind(&mut ldap, dn, secret).await {
+                        Ok(()) => notes.push("служебная запись принята"),
+                        Err(LdapFailure::Rejected) => {
+                            return Err(
+                                "служебная запись отклонена: неверное имя или пароль".to_string()
+                            )
+                        }
+                        Err(LdapFailure::Unavailable(reason)) => {
+                            return Err(format!("вход служебной записи не удался: {reason}"))
+                        }
+                    }
+                } else if self.bind_template.is_some() {
+                    notes.push("вход прямой, служебной записи нет: база проверяется анонимно");
+                } else {
+                    notes.push("поиск анонимный");
+                }
+                let (found, _) = ldap
+                    .search(&self.user_base, Scope::Base, "(objectClass=*)", vec!["1.1"])
+                    .await
+                    .map_err(|error| format!("база пользователей не читается: {error}"))?
+                    .success()
+                    .map_err(|error| format!("база пользователей не читается: {error}"))?;
+                if found.is_empty() {
+                    return Err("база пользователей не найдена".to_string());
+                }
+                Ok(format!(
+                    "Каталог отвечает, база пользователей найдена ({}).",
+                    notes.join(", ")
+                ))
+            }
+            .await;
+            let _ = ldap.unbind().await;
+            result
+        };
+        match tokio::time::timeout(self.timeout, work).await {
+            Ok(result) => result,
+            Err(_) => Err("каталог не ответил вовремя".to_string()),
         }
     }
 
@@ -381,10 +550,12 @@ impl LdapConfig {
             );
             return Err(LdapFailure::Rejected);
         }
+        let access = self.rules_for(&groups);
         Ok(LdapUser {
             username: name,
             role,
             dn: entry.dn,
+            access,
         })
     }
 
@@ -581,6 +752,79 @@ mod tests {
 
     fn config_of(vars: &[(&str, &str)]) -> LdapConfig {
         config(vars).unwrap().unwrap()
+    }
+
+    fn rules(json: &str) -> LdapConfig {
+        let mut vars = basic();
+        vars.push(("GROUP_RULES", json));
+        config(&vars).unwrap().unwrap()
+    }
+
+    fn flags(grant: &Grant) -> String {
+        format!(
+            "{}{}{}{}",
+            if grant.create { "c" } else { "" },
+            if grant.read { "r" } else { "" },
+            if grant.update { "u" } else { "" },
+            if grant.delete { "d" } else { "" }
+        )
+    }
+
+    #[test]
+    fn group_rules_are_checked_at_start() {
+        let refused = |json: &str| {
+            let mut vars = basic();
+            vars.push(("GROUP_RULES", json));
+            config(&vars).unwrap_err().to_string()
+        };
+        assert!(refused("not json").contains("GROUP_RULES"));
+        assert!(refused(r#"[{"group":""}]"#).contains("no group"));
+        assert!(
+            refused(r#"[{"group":"cn=a,dc=x"},{"group":"CN=A, DC=x"}]"#).contains("two entries")
+        );
+        assert!(
+            refused(r#"[{"group":"cn=a,dc=x","access":[{"workspace":"a b","read":true}]}]"#)
+                .contains("workspace rule")
+        );
+        assert!(!config(&basic()).unwrap().unwrap().manages_access());
+        assert!(
+            rules("[]").rules_for(&[]).is_none(),
+            "an empty list sets nothing up"
+        );
+    }
+
+    #[test]
+    fn each_listed_group_adds_its_rules_and_flags_merge() {
+        let config = rules(
+            r#"[
+              {"group": "*", "access": [{"workspace": "*"}]},
+              {"group": "cn=readers,ou=groups,dc=example,dc=org", "access": [{"workspace": "gost*", "read": true}, {"workspace": "notes", "read": true}]},
+              {"group": "CN=Editors, OU=Groups, DC=example, DC=org", "access": [{"workspace": "notes", "create": true, "update": true}]}
+            ]"#,
+        );
+        let groups =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_string()).collect() };
+        // Nobody listed: only the baseline for everybody.
+        let none = config.rules_for(&groups(&["cn=other,dc=x"])).unwrap();
+        assert_eq!(none.len(), 1);
+        assert_eq!(
+            (none[0].workspace.as_str(), flags(&none[0]).as_str()),
+            ("*", "")
+        );
+        // Both groups: notes gets read from one and create+update from the other.
+        let both = config
+            .rules_for(&groups(&[
+                "CN=Readers,OU=Groups,DC=example,DC=org",
+                "cn=editors,ou=groups,dc=example,dc=org",
+            ]))
+            .unwrap();
+        let find = |name: &str| both.iter().find(|g| g.workspace == name).map(flags);
+        assert_eq!(find("notes").as_deref(), Some("cru"));
+        assert_eq!(find("gost*").as_deref(), Some("r"));
+        assert_eq!(find("*").as_deref(), Some(""));
+        // Deterministic order, so the stored rules do not shuffle between sign-ins.
+        let names: Vec<&str> = both.iter().map(|g| g.workspace.as_str()).collect();
+        assert_eq!(names, ["*", "gost*", "notes"]);
     }
 
     #[tokio::test]

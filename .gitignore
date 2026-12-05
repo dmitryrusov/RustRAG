@@ -17,3 +17,4 @@ venv/
 *.log
 /dist/
 /deploy/ldap/.generated/
+/deploy/secrets/

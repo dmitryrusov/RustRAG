@@ -4,7 +4,33 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Server settings
+
+- The `Сервер` tab of the admin page holds every setting the server reads from its
+  arguments and environment (87 of them in 12 sections: LLM, judge, embeddings, reranker,
+  vision model, PDF parser, Qdrant, graph store, indexing and queue, server, authentication,
+  LDAP), built from one table so a new setting appears on the page. A value saved there is
+  kept in `.rustrag/server.json` and wins over the argument and the variable at the next
+  start; the page says which saved values wait for a restart and has a **Restart** button
+  that works under a supervisor (`RUSTRAG_RESTART_SUPERVISED=1`). Values are checked on save
+  (type, range, pairs, cross-field rules, files, LDAP rules) and a section can test the real
+  connection with the values on the form: LLM (with the slots of a llama.cpp server), embeddings
+  (dimension), reranker, Qdrant, PostgreSQL, the directory. Secrets are write-only and a
+  password in an address is shown as `***`. `RUSTRAG_IGNORE_STORED_SETTINGS=1` starts the
+  server without the stored values.
+- New variables, so that these were settable at all: `RUSTRAG_INDEX_STRATEGY`, `_SIZE`,
+  `_OVERLAP`, `_PROFILE`, `_CASCADE` (the chunking of documents the server indexes) and
+  `RUSTRAG_LOGIN_ATTEMPTS`, `RUSTRAG_LOGIN_REFILL_SECS`.
+
 ### Workspace rules
+
+- The workspace rules of a directory account can come from its LDAP groups
+  (`RUSTRAG_LDAP_GROUP_RULES_FILE` or `RUSTRAG_LDAP_GROUP_RULES`): every listed group of
+  the person adds its rules, rules for one pattern are merged flag by flag, and the result
+  replaces the stored rules at each sign-in, so a change of membership applies at the next
+  one. `*` as the group is everybody; a rule without flags closes what no group opens.
+  The admin page then shows the rules of directory accounts read-only. The file is
+  checked at start.
 
 - An account can carry rules per workspace with the flags create, read, update and
   delete (`access` on `/admin/users`, the **права** editor on the admin page): a name,

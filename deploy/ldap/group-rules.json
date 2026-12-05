@@ -1,0 +1,18 @@
+[
+  {
+    "group": "*",
+    "access": [{ "workspace": "*" }]
+  },
+  {
+    "group": "cn=rustrag-readers,ou=groups,dc=rustrag,dc=test",
+    "access": [{ "workspace": "demo", "read": true }]
+  },
+  {
+    "group": "cn=rustrag-notes,ou=groups,dc=rustrag,dc=test",
+    "access": [{ "workspace": "notes", "create": true, "read": true, "update": true, "delete": true }]
+  },
+  {
+    "group": "cn=rustrag-team-a,ou=groups,dc=rustrag,dc=test",
+    "access": [{ "workspace": "team_*", "create": true, "read": true, "update": true }]
+  }
+]

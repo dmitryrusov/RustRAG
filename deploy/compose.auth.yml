@@ -1,0 +1,29 @@
+# Авторизация по токену для рабочего сервера (и всего, что ходит в него).
+#
+# Токен лежит в deploy/secrets/api-token (создаёт deploy/auth-init.ps1, в git не попадает) и
+# монтируется в контейнеры файлом, а не переменной окружения: его не видно в `docker inspect`.
+# Запуск (к обычной цепочке файлов добавляется этот):
+#
+#   powershell -File deploy\auth-init.ps1
+#   docker compose -f deploy/compose.yml -f deploy/compose.source.yml -f deploy/compose.auth.yml up -d --no-deps rustrag
+#
+# Без этого файла сервер открыт, как раньше. Сервер индексации `rustrag-reindex` (127.0.0.1:18084)
+# сюда не входит: драйвер индексации ходит в него без токена.
+services:
+  rustrag:
+    environment:
+      RUSTRAG_API_TOKEN_FILE: /run/secrets/api-token
+    volumes:
+      - ./secrets/api-token:/run/secrets/api-token:ro
+
+  openai-bridge:
+    environment:
+      RUSTRAG_API_TOKEN_FILE: /run/secrets/api-token
+    volumes:
+      - ./secrets/api-token:/run/secrets/api-token:ro
+
+  rustrag-graph:
+    environment:
+      RUSTRAG_API_TOKEN_FILE: /run/secrets/api-token
+    volumes:
+      - ./secrets/api-token:/run/secrets/api-token:ro

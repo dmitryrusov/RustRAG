@@ -292,7 +292,7 @@ fn classify(method: &Method, path: &str, headers: &HeaderMap, default: Option<&s
                 _ => Need::Unknown,
             }
         }
-        ["settings"] | ["admin", ..] => Need::Admin,
+        ["settings", ..] | ["admin", ..] => Need::Admin,
         ["auth", "verify"]
         | ["ui", "customization"]
         | ["api", "version" | "tags" | "ps"]
@@ -743,7 +743,7 @@ async fn directory_login(
                 .users
                 .write()
                 .ok()?
-                .upsert_directory_user(&user.username, user.role)
+                .upsert_directory_user(&user.username, user.role, user.access.clone())
                 .unwrap_or(false);
             allowed.then(|| session_response(auth, &user.username, user.role))
         }

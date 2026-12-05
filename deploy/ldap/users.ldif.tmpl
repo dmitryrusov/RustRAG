@@ -54,3 +54,14 @@ objectClass: groupOfNames
 cn: rustrag-readers
 member: uid=bob,ou=people,dc=rustrag,dc=test
 member: uid=Dave.Smith,ou=people,dc=rustrag,dc=test
+
+# Workspace rules of these groups: deploy/ldap/group-rules.json.
+dn: cn=rustrag-notes,ou=groups,dc=rustrag,dc=test
+objectClass: groupOfNames
+cn: rustrag-notes
+member: uid=bob,ou=people,dc=rustrag,dc=test
+
+dn: cn=rustrag-team-a,ou=groups,dc=rustrag,dc=test
+objectClass: groupOfNames
+cn: rustrag-team-a
+member: uid=Dave.Smith,ou=people,dc=rustrag,dc=test

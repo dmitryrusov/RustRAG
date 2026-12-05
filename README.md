@@ -538,6 +538,41 @@ query (`GET`, `/query*`, `/api/chat`, `/api/generate`, `/documents/paginated`,
 Without a token every data endpoint stays open, but the server cannot be administered:
 `PUT /settings` and `/admin/users` answer 403.
 
+### Server settings page
+
+The `Сервер` tab of `/admin` holds every setting the server takes from its command line or
+environment: the LLM (address, model, protocol, key, timeout, token limit, requests in
+parallel per document, the second extraction pass), the citation judge, embeddings, the
+reranker, the vision model, the PDF parser, Qdrant (address, prefix, collection, ANN), the
+graph store (PostgreSQL or Neo4j), indexing (chunking strategy, size, overlap, tokenizer,
+separators, BM25 bigrams, the queue, the body limit, the lemma dictionary), the listen
+address, CORS, authentication (token, token file, login limits) and LDAP with its group rules.
+It is built from one table in `src/api/serversettings.rs`; a setting added there appears on
+the page.
+
+- Each field shows where its running value comes from (the page, an argument, an environment
+  variable, the default), the flag and the variable behind it, a help text, and a reset that
+  goes back to what compose or the environment sets. Secrets are write-only: the page only
+  says that one is set; a password inside an address is shown as `***`.
+- A value saved on the page is stored in `<data dir>/.rustrag/server.json` (readable by the
+  owner only) and **wins over the argument and the variable at the next start**. Nothing
+  changes in the running server: the page lists the saved values that differ from the running
+  ones and says that a restart applies them. **Restart** stops the server, and its supervisor
+  (Docker `restart: unless-stopped`, systemd `Restart=always`; the server must know it with
+  `RUSTRAG_RESTART_SUPERVISED=1`) starts it again; without a supervisor the button is off and
+  the page says to restart by hand.
+- Values are checked before they are saved (type, range, address scheme, the pairs that go
+  together such as an address and a model, ANN without Qdrant, an overlap not smaller than the
+  chunk, a token under 16 characters, files that must exist, LDAP and its group rules as the
+  server reads them): an error stops the save, a warning does not. **Check the connection** in
+  a section tries the real thing with the values on the form without saving them: a
+  one-token LLM answer (and the slots of a llama.cpp server against the parallel requests), an
+  embedding with its dimension against the configured one, the reranker, Qdrant, PostgreSQL,
+  the directory.
+- If stored values ever keep the server from starting, start it with
+  `RUSTRAG_IGNORE_STORED_SETTINGS=1` (or delete `server.json`): they are left unapplied and the
+  page opens. The query defaults on the `Запросы` tab apply at once and need no restart.
+
 ### Workspace rules for accounts
 
 By default an account has the access of its role: an admin does everything, a viewer reads and
@@ -594,6 +629,7 @@ variables, so no secret lands in a settings file. Unset `RUSTRAG_LDAP_URL` turns
 | `RUSTRAG_LDAP_GROUP_BASE`, `RUSTRAG_LDAP_GROUP_FILTER` | Search of groups by member, default filter `(&(objectClass=groupOfNames)(member={dn}))`. |
 | `RUSTRAG_LDAP_ADMIN_GROUPS`, `RUSTRAG_LDAP_VIEWER_GROUPS` | Group DNs separated by `;`. |
 | `RUSTRAG_LDAP_DEFAULT_ROLE` | `viewer` or `none` for a person in neither list. Default: `viewer` when no viewer group is listed, otherwise `none`. |
+| `RUSTRAG_LDAP_GROUP_RULES_FILE`, `RUSTRAG_LDAP_GROUP_RULES` | Workspace rules by group: a JSON list, see below. |
 | `RUSTRAG_LDAP_TIMEOUT_SECS` | Limit of one sign-in, default 10. |
 
 A sign-in finds the person, then binds as that person with the password typed; the directory
@@ -604,6 +640,28 @@ can be disabled or deleted there, and its password is never stored. A local acco
 handed to the directory, so the directory cannot take over a name an administrator made.
 A wrong password or no allowed group answers 401; an unreachable directory answers 503. The
 API token keeps working as the master credential.
+
+Workspace rules can come from the groups as well. `RUSTRAG_LDAP_GROUP_RULES_FILE` (or the
+JSON itself in `RUSTRAG_LDAP_GROUP_RULES`) lists, per group, the rules it gives; `*` as the
+group means everybody who signs in:
+
+```json
+[
+  {"group": "*", "access": [{"workspace": "*"}]},
+  {"group": "cn=readers,ou=groups,dc=corp,dc=example",
+   "access": [{"workspace": "gost*", "read": true}]},
+  {"group": "cn=editors,ou=groups,dc=corp,dc=example",
+   "access": [{"workspace": "notes", "create": true, "read": true, "update": true, "delete": true}]}
+]
+```
+
+At every sign-in each group of the person that is listed adds its rules, and rules for one
+workspace pattern are merged flag by flag (any group that gives a flag gives it). The result
+replaces the rules stored for the account, so a change of membership reaches it at the next
+sign-in and the rules of a directory account are not edited on the admin page. A rule
+without flags (like the first one above) closes everything that no group opens. An account in
+no listed group keeps the access of its role. The file is checked at start: a group twice, a
+bad pattern or malformed JSON stop the server.
 
 Certificates of `ldaps://` and StartTLS follow the container's trust store; point
 `SSL_CERT_FILE` to another bundle for a private CA. Active Directory:

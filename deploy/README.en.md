@@ -267,6 +267,38 @@ gateway, which then sends the token. Without a token `/settings` and
 `/admin/users` answer 403. A browser page of another origin can call the API only
 when it is listed in `RUSTRAG_CORS_ORIGINS`.
 
+## Settings page and restart
+
+`/admin`, tab `Сервер`, edits everything the server takes from the arguments and the
+environment (see the main README). The compose services run with
+`RUSTRAG_RESTART_SUPERVISED=1` and `restart: unless-stopped`, so **Restart** on that page
+stops the server and Docker starts it again with the stored values. They live in
+`/data/workspaces/.rustrag/server.json` of the `rustrag-workspaces` volume; to start without
+them add `RUSTRAG_IGNORE_STORED_SETTINGS=1` to the service. Arguments that compose passes
+(`command:`) are shown with the source "argument" and a stored value replaces them, so after
+a change on the page the compose file no longer says what the server runs with.
+
+## Token authorization of the production server
+
+By default `rustrag` is open. `deploy/compose.auth.yml` turns the token on for it (and for the
+OpenAI gateway and the graph page): the token is a file, `deploy/secrets/api-token`, mounted
+read-only, so it is not in the environment of the container.
+
+```powershell
+powershell -File deploy\auth-init.ps1        # writes deploy\secrets\api-token (not in git)
+docker compose -f deploy/compose.yml -f deploy/compose.source.yml -f deploy/compose.auth.yml up -d --no-deps --force-recreate rustrag
+```
+
+Every later `up` of these services must name the same three files, or the service starts open
+again. Without a token `/health`, `/auth-status`, `/login`, the pages and their assets stay
+public; everything else answers 401. In the browser <http://127.0.0.1:18080/> opens the sign-in
+page: leave the name empty and put the token in the password field (or sign in with an account
+made on `/admin`, which only a token session can open the first time). Scripts send
+`Authorization: Bearer <token>` or `X-API-Key: <token>`; `tools/gost_merge.py --reload` and the
+gateway read `RUSTRAG_API_TOKEN_FILE` the same way. To rotate: `auth-init.ps1 -Force` and
+recreate the services; every open session ends. `rustrag-reindex` (127.0.0.1:18084) stays
+open: the indexing driver has no token.
+
 ## LDAP / Active Directory sign-in (test directory)
 
 The `ldap` profile starts an OpenLDAP server and a second RustRAG that signs in through it.

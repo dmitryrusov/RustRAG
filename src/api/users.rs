@@ -338,18 +338,27 @@ impl UserStore {
     }
 
     /// Record a person the directory accepted: add the account on the first
-    /// sign-in and keep its role as the groups give it now.
+    /// sign-in and keep its role as the groups give it now. `access` replaces the
+    /// workspace rules when the groups give them (`None` leaves the stored ones).
     ///
     /// Returns `Ok(false)` without changing anything when the name belongs to a
     /// local account or the account is disabled; an administrator's decision
     /// outlasts the directory's answer.
-    pub fn upsert_directory_user(&mut self, username: &str, role: Role) -> Result<bool> {
+    pub fn upsert_directory_user(
+        &mut self,
+        username: &str,
+        role: Role,
+        access: Option<Vec<Grant>>,
+    ) -> Result<bool> {
         validate_username(username)?;
         self.mutate(
             |users| match users.iter_mut().find(|user| user.username == username) {
                 Some(user) if user.source != Source::Ldap || user.disabled => Ok(false),
                 Some(user) => {
                     user.role = role;
+                    if let Some(access) = access {
+                        user.access = access;
+                    }
                     Ok(true)
                 }
                 None => {
@@ -360,7 +369,7 @@ impl UserStore {
                         disabled: false,
                         created_at: now(),
                         source: Source::Ldap,
-                        access: Vec::new(),
+                        access: access.unwrap_or_default(),
                     });
                     Ok(true)
                 }
@@ -793,9 +802,13 @@ mod access_tests {
             std::env::temp_dir().join(format!("rustrag-access-ldap-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let mut store = UserStore::load(&path);
-        assert!(store.upsert_directory_user("dana", Role::Viewer).unwrap());
+        assert!(store
+            .upsert_directory_user("dana", Role::Viewer, None)
+            .unwrap());
         store.set_access("dana", vec![grant("gost*", "r")]).unwrap();
-        assert!(store.upsert_directory_user("dana", Role::Admin).unwrap());
+        assert!(store
+            .upsert_directory_user("dana", Role::Admin, None)
+            .unwrap());
         let (role, access) = store.session_of("dana").unwrap();
         assert_eq!(role, Role::Admin);
         assert_eq!(access, vec![grant("gost*", "r")]);

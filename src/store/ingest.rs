@@ -28,6 +28,55 @@ pub struct IndexOptions {
     pub code: Option<String>,
 }
 
+impl IndexOptions {
+    /// The options the server indexes with: the defaults, changed by
+    /// `RUSTRAG_INDEX_STRATEGY`, `_SIZE`, `_OVERLAP`, `_PROFILE` and `_CASCADE`
+    /// (set from the admin page). Read once; a value that does not make sense
+    /// (an unknown word, an overlap not smaller than the size) keeps the default.
+    pub fn configured() -> Self {
+        static CONFIGURED: std::sync::OnceLock<IndexOptions> = std::sync::OnceLock::new();
+        CONFIGURED.get_or_init(Self::from_env).clone()
+    }
+
+    fn from_env() -> Self {
+        let mut options = Self::default();
+        let var = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        };
+        if let Some(strategy) =
+            var("RUSTRAG_INDEX_STRATEGY").filter(|value| value == "r" || value == "f")
+        {
+            options.strategy = strategy;
+        }
+        if let Some(profile) = var("RUSTRAG_INDEX_PROFILE")
+            .filter(|value| ["spec", "en", "ru", "chars", "tiktoken"].contains(&value.as_str()))
+        {
+            options.profile = profile;
+        }
+        if let Some(cascade) = var("RUSTRAG_INDEX_CASCADE")
+            .filter(|value| ["ru", "rustrag", "langchain", "none"].contains(&value.as_str()))
+        {
+            options.cascade = cascade;
+        }
+        let size = var("RUSTRAG_INDEX_SIZE")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(options.size);
+        let overlap = var("RUSTRAG_INDEX_OVERLAP")
+            .and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| *value >= 0)
+            .unwrap_or(options.overlap);
+        if overlap < size {
+            options.size = size;
+            options.overlap = overlap;
+        }
+        options
+    }
+}
+
 impl Default for IndexOptions {
     fn default() -> Self {
         Self {

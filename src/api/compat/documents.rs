@@ -309,7 +309,7 @@ pub(super) async fn insert_text(
             input: DocumentInput::Text(request.text),
             source,
             metadata: DocumentMeta::default(),
-            options: IndexOptions::default(),
+            options: IndexOptions::configured(),
         }],
     )
     .await?;
@@ -338,7 +338,7 @@ pub(super) async fn insert_texts(
             input: DocumentInput::Text(text),
             source,
             metadata: DocumentMeta::default(),
-            options: IndexOptions::default(),
+            options: IndexOptions::configured(),
         });
     }
     enqueue(&state, track_id.clone(), documents).await?;
@@ -426,7 +426,7 @@ pub(super) async fn upload(
             input,
             source: filename.clone(),
             metadata: DocumentMeta::default(),
-            options: IndexOptions::default(),
+            options: IndexOptions::configured(),
         }],
     )
     .await?;
@@ -602,7 +602,7 @@ pub(super) async fn scan(State(state): State<AppState>) -> Result<Json<Value>, A
             input,
             source,
             metadata: DocumentMeta::default(),
-            options: IndexOptions::default(),
+            options: IndexOptions::configured(),
         });
     }
 
@@ -925,7 +925,7 @@ pub(super) async fn reprocess_failed(
             input,
             source: file_path,
             metadata: DocumentMeta::default(),
-            options: IndexOptions::default(),
+            options: IndexOptions::configured(),
         });
     }
     if !retried.is_empty() {

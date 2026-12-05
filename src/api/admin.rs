@@ -4,15 +4,18 @@
 //! endpoints behind it require an admin session. Settings apply to every
 //! workspace, users are stored next to them in the data directory.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use axum::response::Html;
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::serversettings::{self, Issue};
 use super::settings::Settings;
 use super::users::{validate_grants, Grant, Role, SharedUsers, UserStore};
 use super::{ApiError, AppState};
@@ -80,6 +83,151 @@ pub(super) async fn put_settings(
         .update(settings.clone())
         .map_err(|error| ApiError::bad_request(error.to_string()))?;
     Ok(Json(json!({ "settings": settings })))
+}
+
+/// Values sent by the server settings page: a key and its new value, `null`
+/// to go back to where the setting came from. A key that is absent stays.
+#[derive(Debug, Deserialize)]
+pub(super) struct ServerUpdate {
+    #[serde(default)]
+    pub values: BTreeMap<String, Value>,
+}
+
+/// A connection check on the values of the form.
+#[derive(Debug, Deserialize)]
+pub(super) struct ProbeRequest {
+    pub target: String,
+    #[serde(default)]
+    pub values: BTreeMap<String, Value>,
+}
+
+fn server_values_path(state: &AppState) -> Result<std::path::PathBuf, ApiError> {
+    let store = state
+        .settings
+        .read()
+        .map_err(|_| ApiError::internal("settings lock is poisoned"))?;
+    Ok(serversettings::values_path(store.path()))
+}
+
+/// The stored values with the edits of the form on top; the edits that are not
+/// acceptable come back as issues.
+fn merged(
+    state: &AppState,
+    edits: &BTreeMap<String, Value>,
+) -> Result<(BTreeMap<String, Value>, Vec<Issue>), ApiError> {
+    let mut values = serversettings::load_values(&server_values_path(state)?);
+    let mut issues = Vec::new();
+    for (key, value) in edits {
+        let Some(spec) = serversettings::spec(key) else {
+            return Err(ApiError::bad_request(format!("unknown setting: {key}")));
+        };
+        match serversettings::normalize(spec, value) {
+            Ok(Some(value)) => {
+                values.insert(key.clone(), value);
+            }
+            Ok(None) => {
+                values.remove(key);
+            }
+            Err(error) => issues.push(Issue {
+                key: Some(key.clone()),
+                level: "error",
+                message: error.to_string(),
+            }),
+        }
+    }
+    Ok((values, issues))
+}
+
+/// The settings read at start, with the running and stored values; admin only.
+pub(super) async fn get_server_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    super::auth::require_admin(&state, &headers)?;
+    let values = serversettings::load_values(&server_values_path(&state)?);
+    let mut snapshot = serversettings::snapshot(&values);
+    snapshot["issues"] = json!(serversettings::check(&values));
+    Ok(Json(snapshot))
+}
+
+/// Check the edits without saving them; admin only.
+pub(super) async fn check_server_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(update): Json<ServerUpdate>,
+) -> Result<Json<Value>, ApiError> {
+    super::auth::require_admin(&state, &headers)?;
+    let (values, mut issues) = merged(&state, &update.values)?;
+    issues.extend(serversettings::check(&values));
+    Ok(Json(json!({ "issues": issues })))
+}
+
+/// Check the edits and, when nothing stops the server from starting with them,
+/// store them. They apply at the next start; admin only.
+pub(super) async fn put_server_settings(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(update): Json<ServerUpdate>,
+) -> Result<Response, ApiError> {
+    super::auth::require_admin(&state, &headers)?;
+    let (values, mut issues) = merged(&state, &update.values)?;
+    issues.extend(serversettings::check(&values));
+    if issues.iter().any(|issue| issue.level == "error") {
+        return Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "status": "error", "saved": false, "issues": issues })),
+        )
+            .into_response());
+    }
+    serversettings::save_values(&server_values_path(&state)?, &values)
+        .map_err(|error| ApiError::internal(format!("cannot write server.json: {error}")))?;
+    let mut snapshot = serversettings::snapshot(&values);
+    snapshot["saved"] = json!(true);
+    snapshot["issues"] = json!(issues);
+    Ok(Json(snapshot).into_response())
+}
+
+/// Try the connection a section describes, with the values of the form;
+/// admin only. Nothing is stored.
+pub(super) async fn probe_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(request): Json<ProbeRequest>,
+) -> Result<Response, ApiError> {
+    super::auth::require_admin(&state, &headers)?;
+    let (values, issues) = merged(&state, &request.values)?;
+    if let Some(issue) = issues.first() {
+        return Ok(
+            Json(json!({ "ok": false, "message": issue.message, "details": [] })).into_response(),
+        );
+    }
+    let effective = serversettings::effective_after(&values);
+    match super::probe::run(&request.target, &effective).await {
+        Some(result) => Ok(Json(result).into_response()),
+        None => Err(ApiError::not_found(format!(
+            "no connection check named {}",
+            request.target
+        ))),
+    }
+}
+
+/// Stop the server so that its supervisor starts it again with the stored
+/// settings; admin only, and only under a supervisor.
+pub(super) async fn restart_server(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    super::auth::require_admin(&state, &headers)?;
+    if !serversettings::supervised() {
+        return Err(ApiError::conflict(
+            "the server does not run under a supervisor that starts it again (set RUSTRAG_RESTART_SUPERVISED=1 with Docker restart: unless-stopped or systemd Restart=always); restart it by hand",
+        ));
+    }
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        serversettings::request_restart();
+    });
+    Ok((StatusCode::ACCEPTED, Json(json!({ "restarting": true }))).into_response())
 }
 
 /// Create a user; admin only.
@@ -158,6 +306,23 @@ pub(super) async fn update_user(
         ),
         None => None,
     };
+    if request.access.is_some() {
+        let managed = state
+            .ldap
+            .as_ref()
+            .is_some_and(|ldap| ldap.manages_access());
+        let directory = state
+            .users
+            .read()
+            .map_err(|_| ApiError::internal("users lock is poisoned"))?
+            .lookup(&username)
+            .is_some_and(|(source, _)| source == super::users::Source::Ldap);
+        if managed && directory {
+            return Err(ApiError::bad_request(
+                "the workspace rules of directory accounts come from LDAP groups at every sign-in",
+            ));
+        }
+    }
     let access = match request.access.clone() {
         Some(access) => Some(
             validate_grants(access).map_err(|error| ApiError::bad_request(error.to_string()))?,
@@ -233,6 +398,7 @@ fn server_info(state: &AppState, admin: bool) -> Value {
         "version": crate::version(),
         "auth_configured": auth,
         "ldap_enabled": state.ldap.is_some(),
+        "ldap_rules_from_groups": state.ldap.as_ref().is_some_and(|ldap| ldap.manages_access()),
         "workspaces": state.registry.list().map(|list| list.len()).unwrap_or(0),
     });
     if admin {
