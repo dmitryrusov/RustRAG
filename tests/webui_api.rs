@@ -608,7 +608,7 @@ async fn webui_static_assets_are_embedded() {
     assert_eq!(status, StatusCode::OK);
     assert!(content_type.starts_with("text/html"));
     assert!(html.contains("RustRAG"));
-    assert!(html.contains("__LIGHTRAG_CONFIG__"));
+    assert!(html.contains("__RUSTRAG_CONFIG__"));
 
     let (status, _, html) = raw_call(&app, "/webui/").await;
     assert_eq!(status, StatusCode::OK);

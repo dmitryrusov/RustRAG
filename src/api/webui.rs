@@ -20,7 +20,7 @@ const BUNDLE: &[u8] = include_bytes!("../../data/webui.bundle.gz");
 ///
 /// The React bundle is a prebuilt artifact, so this is a server-injected control
 /// instead of a frontend change: no rebuild of `data/webui.bundle.gz` is needed.
-/// It keeps the existing `window.__LIGHTRAG_CONFIG__` block, exposes the
+/// It keeps the existing `window.__RUSTRAG_CONFIG__` block, exposes the
 /// workspace persisted under `localStorage["rustrag.workspace"]` as
 /// `window.__RUSTRAG_WORKSPACE__`, patches `window.fetch` once so same-origin
 /// requests carry `RUSTRAG-WORKSPACE: <name>`, and adds a small floating
@@ -29,7 +29,7 @@ const BUNDLE: &[u8] = include_bytes!("../../data/webui.bundle.gz");
 /// node is built with `textContent`/`createElement`, so a workspace name is
 /// never interpolated into HTML.
 const RUNTIME_CONFIG: &str = r##"<script>
-window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};
+window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};
 (function () {
   var STORAGE_KEY = "rustrag.workspace";
   var selected = "";
@@ -266,7 +266,7 @@ fn page(name: &str) -> Response {
         return (StatusCode::NOT_FOUND, "WebUI bundle is missing").into_response();
     };
     let mut html = String::from_utf8_lossy(&asset.data)
-        .replace("<!-- __LIGHTRAG_RUNTIME_CONFIG__ -->", RUNTIME_CONFIG);
+        .replace("<!-- __RUSTRAG_RUNTIME_CONFIG__ -->", RUNTIME_CONFIG);
     if let Some(start) = html.find("<title>") {
         if let Some(relative_end) = html[start..].find("</title>") {
             let end = start + relative_end + "</title>".len();
@@ -344,6 +344,21 @@ mod tests {
     }
 
     #[test]
+    fn the_bundle_does_not_name_another_product() {
+        // The headers once showed the bolt and the name of the project this one
+        // was modelled on; both pages carry the RustRAG logo and name only.
+        let webui = webui();
+        for (path, &index) in &webui.positions {
+            if !(path.ends_with(".js") || path.ends_with(".html") || path.ends_with(".css")) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&webui.files[index].data).to_lowercase();
+            assert!(!text.contains("lightrag"), "{path} names another product");
+        }
+        assert!(!RUNTIME_CONFIG.to_lowercase().contains("lightrag"));
+    }
+
+    #[test]
     fn mime_types_are_known() {
         assert_eq!(mime("assets/x.js"), "text/javascript; charset=utf-8");
         assert_eq!(mime("assets/x.woff2"), "font/woff2");
@@ -358,7 +373,7 @@ mod tests {
             .unwrap();
         let html = String::from_utf8(bytes.to_vec()).unwrap();
         for needle in [
-            "__LIGHTRAG_CONFIG__",
+            "__RUSTRAG_CONFIG__",
             "rustrag.workspace",
             "RUSTRAG-WORKSPACE",
             "/workspaces",
@@ -368,7 +383,7 @@ mod tests {
         }
         assert!(html.contains("<title>RustRAG</title>"));
         assert!(RUNTIME_CONFIG.contains(
-            r#"window.__LIGHTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};"#
+            r#"window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"RustRAG"};"#
         ));
     }
 

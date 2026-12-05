@@ -542,7 +542,7 @@ async fn workspaces_are_listed_created_and_isolated() {
         .unwrap();
     let html = String::from_utf8(bytes.to_vec()).unwrap();
     assert!(html.contains("RustRAG"));
-    assert!(html.contains("__LIGHTRAG_CONFIG__"));
+    assert!(html.contains("__RUSTRAG_CONFIG__"));
 
     let response = app
         .clone()

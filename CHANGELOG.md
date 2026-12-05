@@ -4,6 +4,17 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Web page
+
+- Both pages show the RustRAG logo instead of the bolt of the project this one
+  was modelled on, and `/webui/` no longer prints that project's name beside the
+  title. Every remaining `lightrag` in the bundled pages is renamed: the browser
+  storage keys (`RUSTRAG-API-TOKEN`, ...), the page config (`window.__RUSTRAG_CONFIG__`),
+  the console tags and the link of the repository button, which now points to
+  RustRAG. A test checks that no page of the bundle names the other product.
+  Settings saved in the browser under the old key names are not carried over:
+  the page asks to log in once and starts with default query settings.
+
 ## 0.66.0 - 2026-12-05
 
 ### Shutdown
