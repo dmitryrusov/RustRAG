@@ -137,6 +137,8 @@
         </div>
         <label for="threshold">Порог релевантности (0–1)</label>
         <input id="threshold" type="number" min="0" max="1" step="0.01"/>
+        <label for="max-total-tokens">max_total_tokens (контекст для LLM, токены)</label>
+        <input id="max-total-tokens" type="number" min="256" max="200000"/>
         <div class="actions">
           <button class="primary" id="save-settings">Сохранить</button>
           <span class="status" id="settings-status"></span>
@@ -234,6 +236,7 @@
     el("top-k").value = settings.query.top_k;
     el("chunk-top-k").value = settings.query.chunk_top_k;
     el("threshold").value = settings.query.threshold;
+    el("max-total-tokens").value = settings.query.max_total_tokens;
   }
 
   function renderUsers(users) {
@@ -294,7 +297,8 @@
           mode: el("mode").value,
           top_k: Number(el("top-k").value),
           chunk_top_k: Number(el("chunk-top-k").value),
-          threshold: Number(el("threshold").value)
+          threshold: Number(el("threshold").value),
+          max_total_tokens: Number(el("max-total-tokens").value)
         }
       };
       await api("/settings", {

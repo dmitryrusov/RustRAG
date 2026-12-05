@@ -23,6 +23,9 @@ pub struct QueryDefaults {
     pub chunk_top_k: usize,
     /// Minimum score a relation or chunk must reach.
     pub threshold: f32,
+    /// Token budget of the context sent to the LLM. The model's window must hold
+    /// it together with the question and the answer.
+    pub max_total_tokens: usize,
 }
 
 impl Default for QueryDefaults {
@@ -32,6 +35,7 @@ impl Default for QueryDefaults {
             top_k: 40,
             chunk_top_k: 20,
             threshold: 0.0,
+            max_total_tokens: 6000,
         }
     }
 }
@@ -56,6 +60,11 @@ impl QueryDefaults {
         if !(0.0..=1.0).contains(&self.threshold) {
             return Err(Error::Message(
                 "threshold must be between 0.0 and 1.0".into(),
+            ));
+        }
+        if !(256..=200_000).contains(&self.max_total_tokens) {
+            return Err(Error::Message(
+                "max_total_tokens must be between 256 and 200000".into(),
             ));
         }
         Ok(())
@@ -145,12 +154,25 @@ mod tests {
                 top_k: 12,
                 chunk_top_k: 4,
                 threshold: 0.25,
+                max_total_tokens: 4096,
             },
         };
         store.update(settings.clone()).unwrap();
         let reloaded = SettingsStore::load(store.path());
         assert_eq!(reloaded.get(), &settings);
         let _ = std::fs::remove_file(store.path());
+    }
+
+    #[test]
+    fn the_default_context_budget_fits_a_small_llm_window() {
+        let defaults = QueryDefaults::default();
+        assert!(defaults.max_total_tokens <= 8192 - 1024);
+        let mut settings = Settings::default();
+        settings.query.max_total_tokens = 100;
+        assert!(store("budget").update(settings).is_err());
+        // A settings file written before the field existed still loads.
+        let old: Settings = serde_json::from_str(r#"{"query":{"mode":"mix","top_k":40}}"#).unwrap();
+        assert_eq!(old.query.max_total_tokens, 6000);
     }
 
     #[test]

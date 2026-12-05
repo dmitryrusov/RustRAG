@@ -264,6 +264,14 @@ All notable changes to RustRAG are documented here.
   number. Stored ordinals need no migration. A Qdrant scroll page holds 1024
   points with vectors or 4096 payloads (was 256).
 
+### Query defaults
+
+- The token budget of the context sent to the LLM (`max_total_tokens`) is a
+  query default on the admin page, 6000 unless a request names its own. It was
+  fixed at 30000, which cannot fit the 8192-token window of one LLM slot: a
+  query to a large workspace failed with `exceed_context_size`. A settings file
+  written before the field existed keeps working.
+
 ### Web page
 
 - A workspace saved in the browser that no longer exists is forgotten. The page
