@@ -273,6 +273,15 @@ All notable changes to RustRAG are documented here.
   updates entities and relations in one pass instead of one pass per closed
   document.
 
+- The LLM service in `deploy/compose.yml` runs 8 slots of 8192 tokens
+  (`-np 8 -c 65536`) and samples on the GPU (`-bs`); `rustrag-reindex` sends 8
+  requests at a time. With the default CPU sampler over the 262k-token
+  vocabulary llama.cpp stopped at about 250 generated tokens/s whatever the
+  number of slots (4, 8 and 16 gave the same); with `-bs` 8 slots give about 360.
+  A 400-chunk batch with LLM extraction and gleaning takes 7.8 minutes instead
+  of 11.2. Entity and relation counts stay inside the run-to-run noise of the
+  unchanged server (temperature 0 is not deterministic under parallel batching).
+
 ### Responsiveness
 
 - A long synchronous step no longer stops the async worker that runs it

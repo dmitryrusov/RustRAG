@@ -79,17 +79,21 @@ services:
       - 0.0.0.0
       - --port
       - "8080"
-      # Контекст делится между слотами: 32768 / 4 = 8192 токена на слот.
+      # Контекст делится между слотами: 65536 / 8 = 8192 токена на слот.
       # При 16384 слот получал 4096: в логе llm из 30 127 запросов 42 отклонены
       # («exceeds the available context size», промпт до 5973 токенов) и 168
       # оборваны на 4095 токенах. Промпт 5973 + ответ до 2048 = ~8000 токенов.
       - -c
-      - "32768"
+      - "65536"
       - -np
-      - "4"
+      - "8"
       - --jinja
       - --reasoning
       - "off"
+      # Sampling on the GPU: with the default CPU sampler over the 262k-token
+      # vocabulary the server stops at ~250 tokens/s however many slots it has;
+      # with this flag 8 slots give ~360 tokens/s and the same extraction quality.
+      - -bs
     volumes:
       # Модель лежит в нативном docker-томе: bind-mount с Windows (9p) вешает
       # чтение 5-гигабайтного GGUF.
@@ -296,7 +300,7 @@ services:
       - --graph-url
       - ${RUSTRAG_GRAPH_URL:-postgres://postgres:rustrag-pg@postgres:5432/rustrag}
       - --llm-concurrency
-      - "4"
+      - "8"
       - --llm-gleaning
       - --llm-timeout
       - "600"
