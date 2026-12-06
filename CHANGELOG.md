@@ -13,6 +13,10 @@ All notable changes to RustRAG are documented here.
   application clears the label it shows when a graph comes back empty and keeps that in the browser,
   so the screen never asked for a graph again, even for a workspace with data. Every page load now
   starts from the whole graph.
+- The workspace selector no longer overlaps the version of the application in narrow windows. Its
+  place is measured from the header instead of being a fixed offset from the middle of the page: it
+  sits in the gap between the tabs and the version, shrinks to the gap, or moves under the header
+  on the right when the window is too narrow for either.
 
 ### Answers
 

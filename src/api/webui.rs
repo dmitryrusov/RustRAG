@@ -189,6 +189,56 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
       bar.style.gap = "8px";
       document.body.appendChild(bar);
     }
+    // The gap between the tabs and the version of the application depends on the
+    // window and on what the header shows, so the bar is placed by measuring it:
+    // in the gap if it fits, shrunk to the gap if it nearly fits, and just under
+    // the header on the right if the window is too narrow for either.
+    var placing = false;
+    function placeBar() {
+      placing = false;
+      var header = document.querySelector("header");
+      var nav = header ? header.querySelector("nav") : null;
+      // The screens with tabs have a block for them between the logo and the
+      // account menu; the plain page has only the logo block.
+      var centre = header ? (header.children.length > 2 ? header.children[1] : header.children[0]) : null;
+      if (!nav || !centre || !nav.firstElementChild || !centre.lastElementChild) { return; }
+      var select = bar.querySelector("select");
+      if (select) { select.style.maxWidth = ""; }
+      var from = centre.lastElementChild.getBoundingClientRect().right + 12;
+      var to = nav.firstElementChild.getBoundingClientRect().left - 12;
+      var room = to - from;
+      var wanted = bar.offsetWidth;
+      var admin = document.getElementById("rustrag-admin-link");
+      var least = (admin ? 34 : 0) + 64;
+      if (room >= least) {
+        if (room < wanted && select) { select.style.maxWidth = Math.max(40, room - (admin ? 34 : 0)) + "px"; }
+        bar.style.left = Math.round(from) + "px";
+        bar.style.right = "auto";
+        bar.style.top = "7px";
+      } else {
+        bar.style.left = "auto";
+        bar.style.right = "8px";
+        bar.style.top = "44px";
+      }
+    }
+    function schedulePlace() {
+      if (placing) { return; }
+      placing = true;
+      if (typeof window.requestAnimationFrame === "function") { window.requestAnimationFrame(placeBar); }
+      else { window.setTimeout(placeBar, 16); }
+    }
+    window.addEventListener("resize", schedulePlace);
+    (function watchHeader(attempt) {
+      var header = document.querySelector("header");
+      if (!header) {
+        if (attempt < 50) { window.setTimeout(function () { watchHeader(attempt + 1); }, 200); }
+        return;
+      }
+      schedulePlace();
+      if (typeof window.MutationObserver === "function") {
+        new window.MutationObserver(schedulePlace).observe(header, { childList: true, subtree: true, characterData: true });
+      }
+    })(0);
     if (!document.getElementById("rustrag-admin-link")) {
       var admin = document.createElement("a");
       admin.id = "rustrag-admin-link";
@@ -256,6 +306,7 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
         window.location.reload();
       });
       bar.appendChild(select);
+      schedulePlace();
     }).catch(function () { return null; });
   }
   if (document.readyState === "loading") {
@@ -520,6 +571,20 @@ mod tests {
         assert!(RUNTIME_CONFIG.contains("rustrag-controls"));
         assert!(!RUNTIME_CONFIG.contains("right = \"120px\""));
         assert!(!RUNTIME_CONFIG.contains("select.style.position"));
+    }
+
+    #[test]
+    fn the_bar_is_placed_by_measuring_the_header() {
+        // A fixed offset from the middle of the window ran into the version of the
+        // application in narrow windows.
+        for needle in [
+            "function placeBar",
+            "getBoundingClientRect",
+            "MutationObserver",
+            "\"resize\"",
+        ] {
+            assert!(RUNTIME_CONFIG.contains(needle), "missing {needle}");
+        }
     }
 
     #[test]
