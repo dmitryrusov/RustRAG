@@ -4,6 +4,12 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Web interface
+
+- The Documents and Knowledge graph screens read the workspace chosen in the page. The choice was
+  sent only with `fetch`, and those screens use `XMLHttpRequest`, so they showed the default
+  workspace (empty).
+
 ### Answers
 
 - A question whose context does not fit the model's window is cut to fit instead of failing with
