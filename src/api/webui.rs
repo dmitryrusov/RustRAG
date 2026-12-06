@@ -25,7 +25,7 @@ const LOGIN: &str = include_str!("login.html");
 /// instead of a frontend change: no rebuild of `data/webui.bundle.gz` is needed.
 /// It keeps the existing `window.__RUSTRAG_CONFIG__` block, exposes the
 /// workspace persisted under `localStorage["rustrag.workspace"]` as
-/// `window.__RUSTRAG_WORKSPACE__`, patches `window.fetch` once so same-origin
+/// `window.__RUSTRAG_WORKSPACE__`, patches `window.fetch` and `XMLHttpRequest` once so same-origin
 /// requests carry `RUSTRAG-WORKSPACE: <name>`, and adds a small floating
 /// workspace `<select>` on `DOMContentLoaded`. The compat middleware reads that
 /// header per request; the client only persists the choice and reloads. Every
@@ -126,6 +126,34 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
       } catch (error) {
         return nativeFetch.call(window, input, init);
       }
+    };
+  }
+  // The Documents and Knowledge graph screens of the application load their data
+  // with XMLHttpRequest, which `fetch` patching does not reach: without the
+  // header they read the default workspace and show it empty.
+  if (selected && !window.__RUSTRAG_XHR_PATCHED__ && window.XMLHttpRequest) {
+    window.__RUSTRAG_XHR_PATCHED__ = true;
+    var proto = window.XMLHttpRequest.prototype;
+    var nativeOpen = proto.open;
+    var nativeSend = proto.send;
+    var nativeSetHeader = proto.setRequestHeader;
+    proto.open = function (method, url) {
+      this.__rustragSameOrigin = false;
+      this.__rustragHasWorkspace = false;
+      try {
+        this.__rustragSameOrigin = new URL(String(url), window.location.href).origin === window.location.origin;
+      } catch (error) { /* a request that cannot be parsed is left alone */ }
+      return nativeOpen.apply(this, arguments);
+    };
+    proto.setRequestHeader = function (name) {
+      if (String(name).toLowerCase() === "rustrag-workspace") { this.__rustragHasWorkspace = true; }
+      return nativeSetHeader.apply(this, arguments);
+    };
+    proto.send = function () {
+      if (this.__rustragSameOrigin && !this.__rustragHasWorkspace) {
+        try { nativeSetHeader.call(this, "RUSTRAG-WORKSPACE", selected); } catch (error) { /* already sent */ }
+      }
+      return nativeSend.apply(this, arguments);
     };
   }
   function buildSwitcher() {
@@ -499,6 +527,7 @@ mod tests {
             "/workspaces",
             "textContent",
             "migrateLegacyKeys",
+            "XMLHttpRequest",
         ] {
             assert!(html.contains(needle), "missing {needle}");
         }
