@@ -775,6 +775,13 @@ pub(crate) fn cmd_serve(args: ServeArgs) -> Result<()> {
             })?,
             None => config.kind,
         };
+        let config = match std::env::var("RUSTRAG_LLM_CONTEXT_TOKENS")
+            .ok()
+            .and_then(|tokens| tokens.trim().parse::<u32>().ok())
+        {
+            Some(tokens) => config.with_context_tokens(tokens),
+            None => config,
+        };
         let client = rustrag::ChatClient::new(
             config
                 .with_kind(kind)

@@ -31,7 +31,7 @@
 //! delta returns the partial text plus an error instead of discarding what the
 //! user already saw.
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
@@ -142,6 +142,10 @@ pub struct LlmConfig {
     pub timeout_secs: u64,
     /// Upper bound for generated tokens.
     pub max_tokens: u32,
+    /// Context window of one request, in tokens, when the operator states it;
+    /// otherwise a llama.cpp server is asked for it (see
+    /// [`ChatClient::context_window`]).
+    pub context_tokens: Option<u32>,
     /// AWS credentials for [`ChatKind::Bedrock`]; hidden by [`Debug`].
     bedrock: Option<AwsCredentials>,
     /// AWS region for the default Bedrock endpoint and the signing scope.
@@ -158,6 +162,7 @@ impl std::fmt::Debug for LlmConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "***"))
             .field("timeout_secs", &self.timeout_secs)
             .field("max_tokens", &self.max_tokens)
+            .field("context_tokens", &self.context_tokens)
             .field("bedrock", &self.bedrock)
             .field("region", &self.region)
             .finish()
@@ -177,6 +182,7 @@ impl LlmConfig {
             api_key: None,
             timeout_secs: 120,
             max_tokens: 2048,
+            context_tokens: None,
             bedrock: None,
             region: BEDROCK_DEFAULT_REGION.to_string(),
         }
@@ -227,6 +233,12 @@ impl LlmConfig {
         self
     }
 
+    /// State the context window of one request; 0 means "ask the server".
+    pub fn with_context_tokens(mut self, tokens: u32) -> Self {
+        self.context_tokens = (tokens > 0).then_some(tokens);
+        self
+    }
+
     /// Read `RUSTRAG_LLM_BASE_URL` / `RUSTRAG_LLM_MODEL` / `RUSTRAG_LLM_API_KEY`.
     ///
     /// Returns `None` unless both the base URL and the model are present, so an
@@ -271,6 +283,11 @@ impl LlmConfig {
         if let Ok(tokens) = std::env::var(format!("{prefix}_MAX_TOKENS")) {
             if let Ok(tokens) = tokens.parse() {
                 config = config.with_max_tokens(tokens);
+            }
+        }
+        if let Ok(tokens) = std::env::var(format!("{prefix}_CONTEXT_TOKENS")) {
+            if let Ok(tokens) = tokens.trim().parse() {
+                config = config.with_context_tokens(tokens);
             }
         }
         Some(config)
@@ -660,6 +677,35 @@ pub struct ChatClient {
     http: reqwest::Client,
     /// Requests in flight at once, shared by every clone of the client.
     slots: std::sync::Arc<tokio::sync::Semaphore>,
+    /// What the server said about its window and tokenizer, shared by clones.
+    server: std::sync::Arc<std::sync::Mutex<ServerFacts>>,
+}
+
+/// What a llama.cpp server reports about itself, remembered between queries.
+#[derive(Default)]
+struct ServerFacts {
+    /// Window of one request, once the server has said it.
+    window: Option<usize>,
+    /// When the window was last asked for without an answer.
+    window_missed: Option<Instant>,
+    /// Whether `/tokenize` answered (`None` until the first try).
+    tokenize: Option<bool>,
+}
+
+/// How long a server that did not report its window is left alone.
+const WINDOW_RETRY: Duration = Duration::from_secs(60);
+/// Longest wait for the window or a token count: a question must not hang on it.
+const FACTS_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// `scheme://host[:port]` of an address: llama.cpp keeps `/props` and
+/// `/tokenize` outside the `/v1` prefix.
+fn origin_of(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => {
+            format!("{scheme}://{}", rest.split('/').next().unwrap_or_default())
+        }
+        None => url.to_string(),
+    }
 }
 
 /// Text received before a streaming error, or a complete stream.
@@ -754,6 +800,7 @@ impl ChatClient {
             config,
             http,
             slots,
+            server: std::sync::Arc::default(),
         })
     }
 
@@ -1047,9 +1094,121 @@ impl ChatClient {
         self.complete(GLEANING_SYSTEM, &prompt).await
     }
 
+    /// The user message of an answer request.
+    pub fn answer_prompt(question: &str, context: &str) -> String {
+        format!("Context:\n{context}\n\nQuestion: {question}")
+    }
+
+    /// Tokens one request may hold, prompt and answer together.
+    ///
+    /// The operator's `RUSTRAG_LLM_CONTEXT_TOKENS` wins. Otherwise a llama.cpp
+    /// server is asked (`/props`, the window of one slot, not of the whole
+    /// server); every other protocol, and a server that does not answer, give
+    /// `None` and the caller sends what it has. A miss is not asked again for a
+    /// minute, so a provider without `/props` costs one short request a minute.
+    pub async fn context_window(&self) -> Option<usize> {
+        if let Some(tokens) = self.config.context_tokens {
+            return Some(tokens as usize);
+        }
+        if self.config.kind != ChatKind::OpenAi {
+            return None;
+        }
+        {
+            let facts = self.server.lock().unwrap_or_else(|e| e.into_inner());
+            if facts.window.is_some() {
+                return facts.window;
+            }
+            if facts
+                .window_missed
+                .is_some_and(|missed| missed.elapsed() < WINDOW_RETRY)
+            {
+                return None;
+            }
+        }
+        let window = self.ask_window().await;
+        let mut facts = self.server.lock().unwrap_or_else(|e| e.into_inner());
+        match window {
+            Some(window) => facts.window = Some(window),
+            None => facts.window_missed = Some(Instant::now()),
+        }
+        window
+    }
+
+    async fn ask_window(&self) -> Option<usize> {
+        let url = format!("{}/props", origin_of(&self.config.base_url));
+        let mut request = self.http.get(url).timeout(FACTS_TIMEOUT);
+        if let Some(key) = &self.config.api_key {
+            request = request.bearer_auth(key);
+        }
+        let response = request.send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let props: Value = response.json().await.ok()?;
+        props["default_generation_settings"]["n_ctx"]
+            .as_u64()
+            .filter(|window| *window > 0)
+            .map(|window| window as usize)
+    }
+
+    /// Tokens of `text` as the server counts them (llama.cpp `/tokenize`).
+    ///
+    /// `None` when the server has no such endpoint or does not answer.
+    pub async fn count_tokens(&self, text: &str) -> Option<usize> {
+        if self.config.kind != ChatKind::OpenAi {
+            return None;
+        }
+        if self
+            .server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tokenize
+            == Some(false)
+        {
+            return None;
+        }
+        let url = format!("{}/tokenize", origin_of(&self.config.base_url));
+        let mut request = self
+            .http
+            .post(url)
+            .timeout(FACTS_TIMEOUT)
+            .json(&json!({"content": text}));
+        if let Some(key) = &self.config.api_key {
+            request = request.bearer_auth(key);
+        }
+        let counted = async {
+            let response = request.send().await.ok()?;
+            let status = response.status();
+            if !status.is_success() {
+                let missing = matches!(status.as_u16(), 404 | 405 | 501);
+                return missing.then_some(None);
+            }
+            let body: Value = response.json().await.ok()?;
+            Some(body["tokens"].as_array().map(Vec::len))
+        }
+        .await;
+        match counted {
+            Some(Some(count)) => {
+                self.server
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tokenize = Some(true);
+                Some(count)
+            }
+            Some(None) => {
+                self.server
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .tokenize = Some(false);
+                None
+            }
+            None => None,
+        }
+    }
+
     /// Answer a question from retrieved context.
     pub async fn answer(&self, question: &str, context: &str) -> Result<String> {
-        let prompt = format!("Context:\n{context}\n\nQuestion: {question}");
+        let prompt = Self::answer_prompt(question, context);
         self.complete(GENERATION_SYSTEM, &prompt).await
     }
 
@@ -1070,7 +1229,7 @@ impl ChatClient {
     where
         F: FnMut(&str) + Send,
     {
-        let prompt = format!("Context:\n{context}\n\nQuestion: {question}");
+        let prompt = Self::answer_prompt(question, context);
         self.stream_complete(GENERATION_SYSTEM, &prompt, on_delta)
             .await
     }

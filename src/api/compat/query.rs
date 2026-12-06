@@ -88,6 +88,8 @@ pub(super) struct AnswerPlan {
     total_relations: usize,
     /// Chunks merged before the final budget.
     total_chunks: usize,
+    /// Set when the context was cut to fit the model's window.
+    fit: Option<Value>,
 }
 
 impl AnswerPlan {
@@ -105,6 +107,7 @@ impl AnswerPlan {
             total_entities: 0,
             total_relations: 0,
             total_chunks: 0,
+            fit: None,
         }
     }
 
@@ -293,7 +296,8 @@ pub(super) async fn query(
         "llm_generated": generated,
         "llm_error": llm_error,
         "citations": citations,
-        "fact_check": fact_check
+        "fact_check": fact_check,
+        "context_fit": plan.fit
     })))
 }
 
@@ -409,7 +413,7 @@ pub(super) async fn query_data(
         "high_level": high_level,
         "low_level": low_level
     });
-    let plan = prepare(&state, &request, text).await?;
+    let plan = prepare_unfitted(&state, &request, text).await?;
     let data = plan.data();
     let empty = plan.entities.is_empty() && plan.relations.is_empty() && plan.chunks.is_empty();
     if empty {
@@ -608,6 +612,25 @@ pub(super) async fn prepare(
     request: &QueryRequest,
     text: &str,
 ) -> Result<AnswerPlan, ApiError> {
+    prepare_plan(state, request, text, true).await
+}
+
+/// The plan as retrieved, without fitting it to a model window: for
+/// `/query/data`, which hands the context to the caller instead of a model.
+pub(super) async fn prepare_unfitted(
+    state: &AppState,
+    request: &QueryRequest,
+    text: &str,
+) -> Result<AnswerPlan, ApiError> {
+    prepare_plan(state, request, text, false).await
+}
+
+async fn prepare_plan(
+    state: &AppState,
+    request: &QueryRequest,
+    text: &str,
+    fit: bool,
+) -> Result<AnswerPlan, ApiError> {
     let mode = match request.mode.as_deref() {
         Some(value) => RetrievalMode::parse(value).unwrap_or(RetrievalMode::Mix),
         None => RetrievalMode::parse(&state.query_defaults().mode).unwrap_or(RetrievalMode::Mix),
@@ -698,7 +721,13 @@ pub(super) async fn prepare(
             }
         }
     }
-    build_plan(request, text, plan, &state.query_defaults())
+    let defaults = state.query_defaults();
+    if fit && !request.only_need_context {
+        if let Some(client) = &state.llm {
+            return fit_to_window(client, request, text, &plan, &defaults).await;
+        }
+    }
+    build_plan(request, text, &plan, &defaults, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -794,8 +823,9 @@ fn prepare_retrieval(
 fn build_plan(
     request: &QueryRequest,
     text: &str,
-    plan: RetrievalPlan,
+    plan: &RetrievalPlan,
     defaults: &crate::api::settings::QueryDefaults,
+    budget: Option<usize>,
 ) -> Result<AnswerPlan, ApiError> {
     if plan.result.is_empty() {
         return Ok(AnswerPlan::empty(plan.mode));
@@ -803,10 +833,12 @@ fn build_plan(
     let tokenizer = tokenizer_for(Some("ru"))?;
     let options = ContextOptions {
         mode: plan.mode,
-        max_total_tokens: request
-            .max_total_tokens
-            .unwrap_or(defaults.max_total_tokens)
-            .clamp(256, 200_000),
+        max_total_tokens: budget.unwrap_or_else(|| {
+            request
+                .max_total_tokens
+                .unwrap_or(defaults.max_total_tokens)
+                .clamp(256, 200_000)
+        }),
         max_entity_tokens: request
             .max_entity_tokens
             .unwrap_or(defaults.max_entity_tokens)
@@ -891,7 +923,85 @@ fn build_plan(
         total_entities,
         total_relations,
         total_chunks,
+        fit: None,
     })
+}
+
+/// Tokens kept free in a request for what is not counted: the template around
+/// the context and a margin for the server's own special tokens.
+const WINDOW_MARGIN: usize = 128;
+
+/// Narrowing the budget again and again must end; three rounds are enough
+/// because the context shrinks in proportion to the budget.
+const FIT_ROUNDS: usize = 4;
+
+/// Build the answer plan so that the prompt and the answer fit the window of
+/// the model that will write it.
+///
+/// A request may ask for a budget larger than the window (the web UI asks for
+/// 30 000 tokens, a llama.cpp slot holds 16 384): the server then refuses the
+/// prompt and the user gets no answer. The budget is counted in the tokens of
+/// RustRAG's own tokenizer, which are not the model's, so the prompt is counted
+/// by the server (`/tokenize`) and the budget is narrowed in proportion until
+/// it fits. Ranking is untouched: only the tail that does not fit is dropped.
+/// Without a known window, or a server that cannot count, the plan is what the
+/// request asked for.
+async fn fit_to_window(
+    client: &crate::llm::ChatClient,
+    request: &QueryRequest,
+    text: &str,
+    plan: &RetrievalPlan,
+    defaults: &crate::api::settings::QueryDefaults,
+) -> Result<AnswerPlan, ApiError> {
+    let mut answer = build_plan(request, text, plan, defaults, None)?;
+    let Some(window) = client.context_window().await else {
+        return Ok(answer);
+    };
+    let room = window.saturating_sub(client.config().max_tokens as usize + WINDOW_MARGIN);
+    if room < 512 {
+        return Ok(answer);
+    }
+    let requested = request
+        .max_total_tokens
+        .unwrap_or(defaults.max_total_tokens)
+        .clamp(256, 200_000);
+    let mut budget = requested;
+    for _ in 0..FIT_ROUNDS {
+        if !answer.has_context {
+            break;
+        }
+        let prompt = crate::llm::ChatClient::answer_prompt(text, &answer.context);
+        let used = client
+            .count_tokens(&prompt)
+            .await
+            .map(|used| used + crate::llm::GENERATION_SYSTEM.len() / 3);
+        let Some(used) = used else {
+            // No server count: keep within the window by RustRAG's own count,
+            // which over-counts, so the answer is safe if smaller than needed.
+            if budget > room {
+                budget = room;
+                answer = build_plan(request, text, plan, defaults, Some(budget))?;
+            }
+            break;
+        };
+        if used <= room {
+            break;
+        }
+        budget = (budget * room / used * 95 / 100).max(256);
+        answer = build_plan(request, text, plan, defaults, Some(budget))?;
+    }
+    if budget < requested {
+        eprintln!(
+            "rustrag: query context cut from {requested} to {budget} budget tokens to fit the model window of {window} tokens"
+        );
+        answer.fit = Some(json!({
+            "requested_max_total_tokens": requested,
+            "used_max_total_tokens": budget,
+            "model_window_tokens": window,
+            "answer_tokens": client.config().max_tokens,
+        }));
+    }
+    Ok(answer)
 }
 
 #[cfg(test)]

@@ -496,6 +496,16 @@ scripts and compare against golden files.
 | `POST /api/chat`, `/api/generate` | Ollama-compatible generation. |
 | `GET /api/tags`, `/api/ps`, `/api/version` | Ollama-compatible metadata. |
 
+A question that asks for more context than the model can read is cut to fit instead of being refused.
+The web UI asks for 30 000 tokens of context while a llama.cpp slot holds 16 384 tokens in all,
+prompt and answer. The server learns the window of one request (`/props` of a llama.cpp server, or
+`RUSTRAG_LLM_CONTEXT_TOKENS`), counts the prompt with the server's own tokenizer (`/tokenize`) and
+narrows `max_total_tokens` until the prompt and the answer (`RUSTRAG_LLM_MAX_TOKENS` / `--llm-max-tokens`)
+fit. Only the tail that does not fit is dropped; the order of the results is not changed. The response
+then carries `context_fit` (the budget asked for, the budget used, the window); it is absent when
+nothing was cut. A provider whose window is unknown (not llama.cpp, no `RUSTRAG_LLM_CONTEXT_TOKENS`)
+gets the context as asked, and `/query/data` is never cut.
+
 The compatibility layer is a translation layer, not a second implementation: upload, delete and
 edit requests run the same pipeline. `llm_generated` is `true` only when a provider produced
 the answer; a retrieved-context response is never labelled as generated.
@@ -1150,6 +1160,7 @@ printed in reports or `Debug` output.
 | `RUSTRAG_LLM_MODEL` | Model name. |
 | `RUSTRAG_LLM_API_KEY` | Provider key. |
 | `RUSTRAG_LLM_KIND` | `openai`, `ollama`, `anthropic`, `gemini`, `azure` or `bedrock`. |
+| `RUSTRAG_LLM_CONTEXT_TOKENS` | Tokens one request may hold, prompt and answer together; `0` or unset asks a llama.cpp server. |
 
 ### Embeddings
 

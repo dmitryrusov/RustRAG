@@ -4,6 +4,15 @@ All notable changes to RustRAG are documented here.
 
 ## Unreleased
 
+### Answers
+
+- A question whose context does not fit the model's window is cut to fit instead of failing with
+  `exceeds the available context size`. The window of one request comes from
+  `RUSTRAG_LLM_CONTEXT_TOKENS` or, for a llama.cpp server, from `/props`; the prompt is counted with
+  the server's `/tokenize` and `max_total_tokens` is narrowed until the prompt and the answer fit
+  (without `/tokenize`, by RustRAG's own, larger, count). Ranking is not changed; `/query` reports
+  `context_fit` when it cut. `/query/data` is not cut. New setting `llm.context_tokens`.
+
 ### Server settings
 
 - The `Сервер` tab of the admin page holds every setting the server reads from its
