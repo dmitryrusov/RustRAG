@@ -61,6 +61,22 @@ window.__RUSTRAG_CONFIG__ = {"apiPrefix":"","webuiPrefix":"/","webuiTitle":"Rust
     } catch (error) { /* storage is blocked: nothing to carry over */ }
   });
 })();
+// The graph screen remembers the label it shows, and the application clears it
+// when a graph comes back empty (the default workspace is empty until the shards
+// are merged). The empty label is kept in the browser and the screen then never
+// asks for a graph, even after another workspace is chosen. Every page load
+// starts from the whole graph, the application's own default.
+(function resetEmptyGraphLabel() {
+  try {
+    var raw = window.localStorage.getItem("settings-storage");
+    if (!raw) { return; }
+    var saved = JSON.parse(raw);
+    if (saved && saved.state && saved.state.queryLabel === "") {
+      saved.state.queryLabel = "*";
+      window.localStorage.setItem("settings-storage", JSON.stringify(saved));
+    }
+  } catch (error) { /* storage is blocked or holds something else: leave it */ }
+})();
 // The application shows its own welcome and sign-in screens at `#/welcome` and
 // `#/login`. They are replaced by the sign-in page of the server, which says
 // why a sign-in failed and works for a directory account. A return within a few
@@ -528,6 +544,7 @@ mod tests {
             "textContent",
             "migrateLegacyKeys",
             "XMLHttpRequest",
+            "resetEmptyGraphLabel",
         ] {
             assert!(html.contains(needle), "missing {needle}");
         }

@@ -9,6 +9,10 @@ All notable changes to RustRAG are documented here.
 - The Documents and Knowledge graph screens read the workspace chosen in the page. The choice was
   sent only with `fetch`, and those screens use `XMLHttpRequest`, so they showed the default
   workspace (empty).
+- The Knowledge graph screen no longer stays empty after a visit to an empty workspace. The
+  application clears the label it shows when a graph comes back empty and keeps that in the browser,
+  so the screen never asked for a graph again, even for a workspace with data. Every page load now
+  starts from the whole graph.
 
 ### Answers
 
