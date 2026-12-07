@@ -39,7 +39,13 @@ pub const MAX_IDENTIFIER_CHARS: usize = 256;
 pub const MAX_IDENTIFIER_BYTES: usize = 512;
 
 /// Entity types that would collide with JavaScript object members.
-const RESERVED_ENTITY_TYPES: [&str; 3] = ["__proto__", "constructor", "prototype"];
+// The phantom type is reserved: an extracted entity never becomes a phantom.
+const RESERVED_ENTITY_TYPES: [&str; 4] = [
+    "__proto__",
+    "constructor",
+    "prototype",
+    crate::entity::PHANTOM_ENTITY_TYPE,
+];
 
 /// One extracted entity.
 #[derive(Clone, Debug, PartialEq)]

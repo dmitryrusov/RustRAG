@@ -286,6 +286,9 @@ async fn lock_degrees(tx: &mut Transaction<'_, Postgres>, workspace: &str) -> Re
 
 /// Fill the degree table of a workspace saved before it existed.
 ///
+/// A phantom (a name with no entity of its own, see `crate::entity`) has no degree,
+/// and an edge to a phantom does not count toward the degree of a name.
+///
 /// A workspace with edges and no degree row was written by an older
 /// release; the fill groups its edges once. Every later save keeps the table
 /// current.
@@ -312,9 +315,12 @@ async fn ensure_degrees(pool: &PgPool, workspace: &str) -> Result<()> {
              select tgt, src from rustrag_graph_relation where workspace = $1
          ) edges
          where not exists (select 1 from rustrag_graph_degree where workspace = $1)
+         and exists (select 1 from rustrag_graph_occurrence o where o.workspace = $1 and o.name = edges.name and o.entity_type <> $2)
+         and exists (select 1 from rustrag_graph_occurrence o where o.workspace = $1 and o.name = edges.other and o.entity_type <> $2)
          group by name",
     )
     .bind(workspace)
+    .bind(crate::entity::PHANTOM_ENTITY_TYPE)
     .execute(&mut *tx)
     .await
     .map_err(db_error)?;
@@ -346,10 +352,13 @@ async fn refresh_degrees(
                  from unnest($2::text[]) as n(name)
                  join rustrag_graph_relation r on r.workspace = $1 and r.tgt = n.name
              ) edges
+             where exists (select 1 from rustrag_graph_occurrence o where o.workspace = $1 and o.name = edges.name and o.entity_type <> $3)
+             and exists (select 1 from rustrag_graph_occurrence o where o.workspace = $1 and o.name = edges.other and o.entity_type <> $3)
              group by name",
         )
         .bind(workspace)
         .bind(chunk.to_vec())
+        .bind(crate::entity::PHANTOM_ENTITY_TYPE)
         .execute(&mut **tx)
         .await
         .map_err(db_error)?;

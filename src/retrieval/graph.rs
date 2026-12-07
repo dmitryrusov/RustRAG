@@ -25,6 +25,13 @@ pub struct Entity {
     pub created_at: Option<String>,
 }
 
+impl Entity {
+    /// True for a phantom: a relation endpoint with no entity of its own.
+    pub fn is_phantom(&self) -> bool {
+        crate::entity::is_phantom_type(&self.entity_type)
+    }
+}
+
 /// A knowledge-graph relation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Relation {
@@ -391,6 +398,19 @@ impl<T: Clone> VectorIndex<T> {
 
     /// Top hits for `vector`, ordered by similarity and then insertion order.
     pub fn query(&self, vector: &[f32], top_k: usize) -> Vec<VectorHit<T>> {
+        self.query_where(vector, top_k, |_| true)
+    }
+
+    /// Top hits for `vector` among the payloads `keep` accepts.
+    ///
+    /// A payload that is not kept takes no place in the top `top_k`, so the order
+    /// of the kept ones is the same as if the other payloads were not indexed.
+    pub fn query_where(
+        &self,
+        vector: &[f32],
+        top_k: usize,
+        keep: impl Fn(&T) -> bool,
+    ) -> Vec<VectorHit<T>> {
         if top_k == 0 || vector.is_empty() {
             return Vec::new();
         }
@@ -400,6 +420,9 @@ impl<T: Clone> VectorIndex<T> {
             .iter()
             .enumerate()
             .filter_map(|(index, item)| {
+                if !keep(&item.payload) {
+                    return None;
+                }
                 let similarity = cosine_similarity(vector, &item.vector)?;
                 (similarity >= threshold).then_some((index, similarity))
             })

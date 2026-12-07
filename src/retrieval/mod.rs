@@ -316,8 +316,9 @@ pub fn select_kg(
             query.low_vector.as_deref()
         };
         if let Some(vector) = vector {
+            // Phantoms take no part in the ranking (see `Entity::is_phantom`).
             let names: Vec<String> = entities
-                .query(vector, options.top_k)
+                .query_where(vector, options.top_k, |entity| !entity.is_phantom())
                 .into_iter()
                 .map(|hit| hit.payload.name)
                 .collect();
@@ -346,6 +347,7 @@ pub fn select_kg(
             global_entities = graph
                 .related_entities(&global_relations)
                 .into_iter()
+                .filter(|entity| !entity.is_phantom())
                 .map(|entity| EntityHit { entity, rank: 0 })
                 .collect();
         }
@@ -535,4 +537,51 @@ fn round_robin_relations(local: Vec<RelationHit>, global: Vec<RelationHit>) -> V
         }
     }
     out
+}
+#[cfg(test)]
+mod phantom_tests {
+    use super::*;
+    use crate::entity::PHANTOM_ENTITY_TYPE;
+    use crate::retrieval::graph::{Entity, MemoryGraph, VectorIndex};
+
+    fn entity(name: &str, entity_type: &str) -> Entity {
+        Entity {
+            name: name.into(),
+            entity_type: entity_type.into(),
+            description: "описание".into(),
+            source_ids: vec!["c1".into()],
+            ..Entity::default()
+        }
+    }
+
+    #[test]
+    fn a_phantom_takes_no_place_in_the_entity_ranking() {
+        let mut graph = MemoryGraph::new();
+        graph.add_entity(entity("ЛИЛЬ", "concept"));
+        let mut entities = VectorIndex::new(0.0);
+        // The phantom is the closest vector: without the filter it would take the only place.
+        entities.insert(
+            "phantom",
+            vec![1.0, 0.0],
+            entity("я жь", PHANTOM_ENTITY_TYPE),
+        );
+        entities.insert("real", vec![0.9, 0.1], entity("ЛИЛЬ", "concept"));
+        let options = RetrievalOptions {
+            mode: RetrievalMode::Local,
+            top_k: 1,
+            ..RetrievalOptions::default()
+        };
+        let query = RetrievalQuery {
+            low_keywords: "лиль".into(),
+            low_vector: Some(vec![1.0, 0.0]),
+            ..RetrievalQuery::default()
+        };
+        let kg = select_kg(&graph, &entities, &VectorIndex::new(0.0), &options, &query);
+        let names: Vec<&str> = kg
+            .entities
+            .iter()
+            .map(|hit| hit.entity.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["ЛИЛЬ"]);
+    }
 }

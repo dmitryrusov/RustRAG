@@ -74,6 +74,16 @@ impl Default for NormalizeOptions {
     }
 }
 
+/// Entity type of a phantom: an endpoint of a relation that has no entity of its
+/// own. The extraction never creates this type (see `extract`), and a phantom
+/// takes no part in the ranking of the retrieval.
+pub const PHANTOM_ENTITY_TYPE: &str = "unknown";
+
+/// True for the type of a phantom entity.
+pub fn is_phantom_type(entity_type: &str) -> bool {
+    entity_type == PHANTOM_ENTITY_TYPE
+}
+
 /// `normalize_entity_name`: the single-line entity identifier form.
 ///
 /// Includes the upstream sanitizer: HTML references are decoded and control
