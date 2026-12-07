@@ -46,6 +46,7 @@ Rules:
 - Copy names exactly as they appear; write every description in Russian.
 - Names must be mentions that occur in the text; do not invent or translate them.
 - A relationship must connect two entities from the same text, and source/target must equal their names.
+- Every source and target of a relationship must also be listed in entities, with its own description, even when it is a single letter, a sound, a number or a table cell. Use the same spelling in entities and relationships.
 - Descriptions are one short sentence of evidence, not a summary of the whole text.
 - Return an empty array instead of guessing. No markdown, no commentary.
 - A table row looks like "Column > value; Column > value". Every cell of the row is a separate entity, including the column name: "Слова и словосочетания > A — chemisch" gives "Слова и словосочетания", "A" and "chemisch".
@@ -62,6 +63,7 @@ Rules:
 - Report only entities and relationships that are missing from the existing extraction.
 - Copy names exactly as they appear; write every description in Russian.
 - A relationship must connect two entities from the same text.
+- Every source and target of a relationship must also be reported in entities (with its own description, if it is missing from the existing extraction), even when it is a single letter, a sound, a number or a table cell.
 - Descriptions are one short sentence of evidence.
 - Return empty arrays when nothing is missing. No markdown, no commentary.
 - A table row looks like "Column > value; Column > value". Every cell of the row is a separate entity, including the column name.
