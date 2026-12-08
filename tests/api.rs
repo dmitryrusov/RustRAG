@@ -992,6 +992,152 @@ async fn a_viewer_only_reads_and_a_disabled_user_is_logged_out() {
 }
 
 #[tokio::test]
+async fn an_admin_starts_and_pauses_the_indexing_service() {
+    let root = temp_workspace("indexing");
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let state = AppState::new(registry, Analyzer::new(Lemmatizer::new(None)))
+        .with_default_workspace("demo")
+        .with_admin(&root)
+        .with_api_token(Some(API_TOKEN.to_string()))
+        .unwrap();
+    let app = router(state);
+    let admin = bearer(API_TOKEN);
+    let admin = [(admin.0, admin.1.as_str())];
+
+    // No file and no driver: the service is asked to run and nobody does.
+    let (status, body, _) = call_with_headers(&app, "GET", "/admin/indexing", &admin, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["desired"], "running", "{body}");
+    assert_eq!(body["phase"], "offline", "{body}");
+    assert_eq!(body["driver"]["alive"], false, "{body}");
+
+    let (status, body, _) = call_with_headers(
+        &app,
+        "PUT",
+        "/admin/indexing",
+        &admin,
+        Some(("application/json", json!({"desired": "paused"}).to_string())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["desired"], "paused", "{body}");
+    assert_eq!(body["changed_by"], "api", "{body}");
+    assert!(root
+        .join(".rustrag")
+        .join("indexing")
+        .join("control.json")
+        .is_file());
+
+    // A driver that reports itself running while a pause is asked for is
+    // finishing its batch.
+    let status_file = root.join(".rustrag").join("indexing").join("status.json");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    fs::write(
+        &status_file,
+        json!({"state": "running", "updated_at": now, "saved_chunks": 400}).to_string(),
+    )
+    .unwrap();
+    let (_, body, _) = call_with_headers(&app, "GET", "/admin/indexing", &admin, None).await;
+    assert_eq!(body["phase"], "pausing", "{body}");
+    assert_eq!(body["status"]["saved_chunks"], 400, "{body}");
+    fs::write(
+        &status_file,
+        json!({"state": "paused", "updated_at": now}).to_string(),
+    )
+    .unwrap();
+    let (_, body, _) = call_with_headers(&app, "GET", "/admin/indexing", &admin, None).await;
+    assert_eq!(body["phase"], "paused", "{body}");
+
+    let (status, body, _) = call_with_headers(
+        &app,
+        "PUT",
+        "/admin/indexing",
+        &admin,
+        Some((
+            "application/json",
+            json!({"desired": "running"}).to_string(),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["phase"], "starting", "{body}");
+
+    let (status, body, _) = call_with_headers(
+        &app,
+        "PUT",
+        "/admin/indexing",
+        &admin,
+        Some(("application/json", json!({"desired": "sleep"}).to_string())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn only_an_admin_controls_the_indexing_service() {
+    let root = temp_workspace("indexing-roles");
+    let registry = WorkspaceRegistry::new(&root).unwrap();
+    registry.create("demo").unwrap();
+    let state = AppState::new(registry, Analyzer::new(Lemmatizer::new(None)))
+        .with_default_workspace("demo")
+        .with_admin(&root)
+        .with_api_token(Some(API_TOKEN.to_string()))
+        .unwrap();
+    let app = router(state);
+    let admin = bearer(API_TOKEN);
+    let admin = [(admin.0, admin.1.as_str())];
+    let (status, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/admin/users",
+        &admin,
+        Some((
+            "application/json",
+            json!({"username": "reader", "password": "secret123", "role": "viewer"}).to_string(),
+        )),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, body, _) = call_with_headers(
+        &app,
+        "POST",
+        "/login",
+        &[],
+        Some((
+            "application/json",
+            json!({"username": "reader", "password": "secret123"}).to_string(),
+        )),
+    )
+    .await;
+    let jwt = bearer(body["access_token"].as_str().unwrap());
+    let viewer = [(jwt.0, jwt.1.as_str())];
+    let (status, _, _) = call_with_headers(&app, "GET", "/admin/indexing", &viewer, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call_with_headers(
+        &app,
+        "PUT",
+        "/admin/indexing",
+        &viewer,
+        Some(("application/json", json!({"desired": "paused"}).to_string())),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call_with_headers(&app, "GET", "/admin/indexing", &[], None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!root
+        .join(".rustrag")
+        .join("indexing")
+        .join("control.json")
+        .exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn without_a_token_the_server_cannot_be_administered() {
     let root = temp_workspace("no-admin");
     let registry = WorkspaceRegistry::new(&root).unwrap();

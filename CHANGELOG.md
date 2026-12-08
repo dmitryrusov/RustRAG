@@ -27,6 +27,16 @@ All notable changes to RustRAG are documented here.
   (without `/tokenize`, by RustRAG's own, larger, count). Ranking is not changed; `/query` reports
   `context_fit` when it cut. `/query/data` is not cut. New setting `llm.context_tokens`.
 
+### Administration
+
+- The administration page has a tab "Настройки индексирования" with a start and pause button for
+  the indexing service (the corpus driver, which runs in its own container). It shows the phase,
+  the shard and document in work, the saved chunks with a progress bar, the speed and the time
+  left. A pause takes effect after the batch in flight is saved, so nothing is lost; the choice is
+  kept in `<data dir>/.rustrag/indexing/control.json` and survives a restart, and without it the
+  service runs. The service reports in `status.json` next to it. `GET` and `PUT /admin/indexing`
+  (admin only) read and set the same thing.
+
 ### External stores
 
 - A Qdrant collection and a PostgreSQL graph key belong to one workspace. Both are named after the

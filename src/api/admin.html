@@ -107,6 +107,14 @@
   .rules input.name { min-width: 180px; }
   .badge { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
   code { background: #0d1120; padding: 2px 6px; border-radius: 5px; font-size: 12px; }
+  .idx-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .idx-phase { font-size: 15px; font-weight: 600; }
+  .idx-phase.running { color: #7fd18b; }
+  .idx-phase.paused, .idx-phase.pausing, .idx-phase.starting, .idx-phase.waiting { color: var(--accent); }
+  .idx-phase.error, .idx-phase.offline { color: var(--danger); }
+  .bar { height: 10px; background: #0d1120; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .bar div { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+  #idx-progress { margin: 6px 0 14px; }
 </style>
 </head>
 <body>
@@ -142,6 +150,7 @@
       <button id="tab-settings" class="active">Запросы</button>
       <button id="tab-server">Сервер</button>
       <button id="tab-users">Пользователи</button>
+      <button id="tab-indexing">Настройки индексирования</button>
     </div>
 
     <section id="pane-settings">
@@ -285,6 +294,28 @@
           <button class="primary" id="add-user">Добавить</button>
           <span class="status" id="user-status"></span>
         </div>
+      </div>
+    </section>
+
+    <section id="pane-indexing" class="hidden">
+      <div class="card">
+        <h2>Индексирование корпуса</h2>
+        <div class="idx-head">
+          <span class="idx-phase" id="idx-phase">…</span>
+          <span class="muted" id="idx-note"></span>
+        </div>
+        <div class="bar"><div id="idx-bar"></div></div>
+        <div class="muted" id="idx-progress"></div>
+        <table id="idx-table"></table>
+        <div class="actions">
+          <button class="primary" id="idx-toggle" disabled>…</button>
+          <span class="status" id="idx-status"></span>
+        </div>
+        <p class="muted">
+          Служба индексирования работает в своём контейнере и запускается сама вместе с сервером.
+          Пауза действует после текущего пакета чанков (до 15 минут): всё, что уже сохранено, остаётся,
+          а при продолжении работа идёт с того же места. Выбор сохраняется и после перезапуска сервера.
+        </p>
       </div>
     </section>
   </div>
@@ -799,17 +830,128 @@
     }, 2000);
   });
 
+  var indexing = { timer: null, desired: "running" };
+  var phaseText = {
+    running: "Идёт индексирование",
+    pausing: "Пауза: заканчивается текущий пакет",
+    paused: "На паузе",
+    starting: "Продолжается…",
+    waiting: "Ожидание сервера индексирования",
+    error: "Ошибка",
+    done: "Весь корпус проиндексирован",
+    offline: "Служба индексирования не отвечает"
+  };
+
+  function number(value) { return Number(value || 0).toLocaleString("ru-RU"); }
+
+  function duration(seconds) {
+    if (!isFinite(seconds) || seconds <= 0) { return "—"; }
+    if (seconds < 60) { return Math.round(seconds) + " с"; }
+    var days = Math.floor(seconds / 86400);
+    var hours = Math.floor((seconds % 86400) / 3600);
+    var minutes = Math.floor((seconds % 3600) / 60);
+    if (days) { return days + " д " + hours + " ч"; }
+    if (hours) { return hours + " ч " + minutes + " мин"; }
+    return Math.max(minutes, 1) + " мин";
+  }
+
+  function renderIndexing(data) {
+    var status = data.status || {};
+    var phase = data.phase;
+    indexing.desired = data.desired;
+    var phaseNode = el("idx-phase");
+    phaseNode.textContent = phaseText[phase] || phase;
+    phaseNode.className = "idx-phase " + phase;
+    var note = "";
+    if (phase === "offline") {
+      note = data.driver.age_seconds === null
+        ? "Статуса нет: контейнер rustrag-indexer не запускался."
+        : "Последний отчёт " + duration(data.driver.age_seconds) + " назад: проверьте контейнер rustrag-indexer.";
+    } else if (status.message && (phase === "error" || phase === "waiting")) {
+      note = status.message;
+    }
+    el("idx-note").textContent = note;
+
+    var total = Number(status.total_chunks || 0);
+    var saved = Number(status.saved_chunks || 0);
+    var percent = total ? Math.min(100, saved / total * 100) : 0;
+    el("idx-bar").style.width = percent.toFixed(2) + "%";
+    el("idx-progress").textContent = total
+      ? number(saved) + " из " + number(total) + " чанков (" + percent.toFixed(2).replace(".", ",") + " %)"
+      : "";
+
+    var shard = status.shard || null;
+    var doc = status.doc || null;
+    var rate = Number(status.rate_cps || 0);
+    var rows = [
+      ["Шард", shard ? esc(shard.name) + " (" + shard.index + " из " + shard.total + ")" : "—"],
+      ["Документ", doc ? esc(doc.uid) + ": пакет " + number(doc.end) + " из " + number(doc.total) + " чанков" : "—"],
+      ["Документов готово", status.docs_total ? number(status.docs_done) + " из " + number(status.docs_total) : "—"],
+      ["Скорость", rate ? (rate * 60).toFixed(1).replace(".", ",") + " чанка в минуту" : "считается после первого пакета"],
+      ["Осталось", rate && status.eta_seconds ? "около " + duration(status.eta_seconds) : "—"],
+      ["Отчёт службы", data.driver.age_seconds === null ? "—" : (data.driver.age_seconds < 2 ? "только что" : duration(data.driver.age_seconds) + " назад")]
+    ];
+    if (data.changed_by) {
+      rows.push(["Последняя команда", (data.desired === "paused" ? "пауза" : "запуск") + ", " + esc(data.changed_by)]);
+    }
+    el("idx-table").innerHTML = rows.map(function (row) {
+      return "<tr><th>" + row[0] + "</th><td>" + row[1] + "</td></tr>";
+    }).join("");
+
+    var button = el("idx-toggle");
+    button.disabled = false;
+    if (data.desired === "paused") {
+      button.textContent = "Продолжить индексирование";
+      button.className = "primary";
+    } else {
+      button.textContent = "Поставить на паузу";
+      button.className = "ghost";
+    }
+  }
+
+  async function loadIndexing() {
+    try {
+      renderIndexing(await api("/admin/indexing"));
+      message("idx-status", "", true);
+    } catch (error) {
+      if (error.message !== "unauthorized") { message("idx-status", error.message, false); }
+    }
+  }
+
+  el("idx-toggle").addEventListener("click", async function () {
+    var button = el("idx-toggle");
+    var wanted = indexing.desired === "paused" ? "running" : "paused";
+    button.disabled = true;
+    try {
+      renderIndexing(await api("/admin/indexing", {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ desired: wanted })
+      }));
+      message("idx-status", wanted === "paused" ? "Пауза запрошена" : "Запуск запрошен", true);
+    } catch (error) {
+      message("idx-status", error.message, false);
+      button.disabled = false;
+    }
+  });
+
   function selectTab(name) {
-    ["settings", "server", "users"].forEach(function (id) {
+    ["settings", "server", "users", "indexing"].forEach(function (id) {
       el("tab-" + id).classList.toggle("active", id === name);
       show("pane-" + id, id === name);
     });
     if (name === "server") { loadServerSettings(); }
+    clearInterval(indexing.timer);
+    indexing.timer = null;
+    if (name === "indexing") {
+      loadIndexing();
+      indexing.timer = setInterval(loadIndexing, 5000);
+    }
   }
 
   el("tab-settings").addEventListener("click", function () { selectTab("settings"); });
   el("tab-server").addEventListener("click", function () { selectTab("server"); });
   el("tab-users").addEventListener("click", function () { selectTab("users"); });
+  el("tab-indexing").addEventListener("click", function () { selectTab("indexing"); });
 
   load();
 })();

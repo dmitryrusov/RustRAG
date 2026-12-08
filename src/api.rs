@@ -47,6 +47,7 @@ mod cache;
 mod compat;
 mod error;
 mod fileio;
+mod indexing;
 mod jobs;
 mod ldap;
 mod limiter;
@@ -682,6 +683,10 @@ pub fn router(state: AppState) -> Router {
         .route("/settings/server/check", post(admin::check_server_settings))
         .route("/settings/server/probe", post(admin::probe_server))
         .route("/admin/restart", post(admin::restart_server))
+        .route(
+            "/admin/indexing",
+            get(indexing::get_indexing).put(indexing::put_indexing),
+        )
         .route(
             "/admin/users",
             get(admin::list_users).post(admin::create_user),
