@@ -289,6 +289,18 @@ impl GraphStore {
         }
     }
 
+    /// Check that the graph key belongs to the workspace `owner` and record it
+    /// when the key has no owner.
+    ///
+    /// Neo4j keeps no owner record: two workspaces with one key still share
+    /// their nodes there.
+    pub(super) fn claim(&self, owner: &str, fresh: bool) -> Result<()> {
+        match self {
+            Self::Neo4j(_) => Ok(()),
+            Self::Postgres(store) => store.claim(owner, fresh),
+        }
+    }
+
     /// Remove every row of the workspace graph.
     pub(super) fn delete(&self) -> Result<()> {
         match self {

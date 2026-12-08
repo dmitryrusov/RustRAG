@@ -197,6 +197,9 @@ enum Command {
     /// no longer the stored one.
     Apply(Box<GraphChanges>, Sender<Result<Option<i64>>>),
     Delete(Sender<Result<()>>),
+    /// Check that the key belongs to the workspace with this id and record the
+    /// id when the key has none; the flag is `fresh` (see `store::owner`).
+    Claim(String, bool, Sender<Result<()>>),
     Shutdown,
 }
 
@@ -414,6 +417,12 @@ impl PgGraphStore {
             }
             None => Ok(false),
         }
+    }
+
+    /// Check that the graph key belongs to the workspace `owner` and record it
+    /// when the key has no owner.
+    pub(super) fn claim(&self, owner: &str, fresh: bool) -> Result<()> {
+        self.ask(|reply| Command::Claim(owner.to_string(), fresh, reply))
     }
 
     /// Remove every canonical name, occurrence and relation.

@@ -501,6 +501,18 @@ impl QdrantStore {
         self.ask(|reply| client::Command::SyncWindows(entries, reply))
     }
 
+    /// Check that the collection belongs to the workspace `owner` and record
+    /// it when the collection has no owner; `false` when it does not exist.
+    ///
+    /// `fresh` is true when `meta.json` did not name the collection before.
+    pub(super) fn claim(&self, owner: &str, fresh: bool) -> Result<bool> {
+        let request = client::ClaimRequest {
+            owner: owner.to_string(),
+            fresh,
+        };
+        self.ask(|reply| client::Command::Claim(request, reply))
+    }
+
     /// Drop the collection; `true` when it existed.
     pub(super) fn delete(&self) -> Result<bool> {
         self.ask(client::Command::Delete)

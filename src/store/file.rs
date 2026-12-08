@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::store::graph::GraphStore;
+use crate::store::owner::{self, Ownership};
 use crate::store::persist::{
     read_jsonl, read_jsonl_required, read_vectors, read_vectors_required, sync_dir, write_atomic,
     write_jsonl, write_vectors,
@@ -163,10 +164,12 @@ impl Workspace {
         // can commit a complete file set with one atomic `meta.json` replace.
         let generation = new_generation();
         fs::create_dir_all(root.join(&generation))?;
+        let workspace_id = owner::new_id()?;
         let meta = Meta {
             format: FORMAT.to_string(),
             version: VERSION,
             generation: Some(generation),
+            workspace_id: Some(workspace_id.clone()),
             pipeline: None,
             vector_store: None,
             vector_collection: None,
@@ -190,6 +193,7 @@ impl Workspace {
         )?;
         let record_root = generation_dir(&root, meta.generation.as_deref())?;
         workspace.set_records_dir(record_root);
+        workspace.owner = Some(Ownership::new(workspace_id, true, true));
         if let Some(config) = stores.vectors {
             let collection = config.collection_name(&workspace_label(&root))?;
             workspace.qdrant = Some(QdrantStore::connect(config, &collection)?);
@@ -345,6 +349,17 @@ impl Workspace {
         workspace.llm_cache = llm_cache;
         workspace.assets = assets;
         workspace.set_records_dir(record_root);
+        // A workspace written before the id existed gets one now; the first
+        // save writes it to `meta.json` and claims its stores for it.
+        let workspace_id = match meta.workspace_id.clone() {
+            Some(id) => id,
+            None => owner::new_id()?,
+        };
+        workspace.owner = Some(Ownership::new(
+            workspace_id,
+            meta.vector_store.is_none(),
+            meta.graph_store.is_none(),
+        ));
 
         match meta.vector_store.as_deref() {
             Some("qdrant") => {
@@ -470,6 +485,7 @@ impl Workspace {
             format: FORMAT.to_string(),
             version: VERSION,
             generation: Some(generation.clone()),
+            workspace_id: self.owner.as_ref().map(Ownership::id),
             pipeline: self.pipeline.clone(),
             vector_store: self.qdrant.as_ref().map(|_| "qdrant".to_string()),
             vector_collection: self
@@ -638,6 +654,10 @@ pub(super) struct Meta {
     /// version 1 workspace, whose records sit beside this file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) generation: Option<String>,
+    /// Random id that claims the external stores (see `store::owner`); absent
+    /// in a workspace written before the check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) workspace_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) pipeline: Option<crate::pipeline::PipelineConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -672,6 +692,29 @@ fn validate_meta(meta: &Meta) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Make sure `meta.json` carries the workspace id before a store is claimed
+/// for it. When another process wrote a different id first, this workspace
+/// takes that one, so every process names the same owner.
+pub(super) fn persist_workspace_id(root: &Path, owner: &Ownership) -> Result<()> {
+    let Some(mut meta) = read_meta(root)? else {
+        return Ok(());
+    };
+    match meta.workspace_id.clone() {
+        Some(id) if id == owner.id() => Ok(()),
+        Some(id) => {
+            owner.adopt(id);
+            Ok(())
+        }
+        None => {
+            meta.workspace_id = Some(owner.id());
+            write_atomic(
+                &root.join(META),
+                serde_json::to_vec_pretty(&meta)?.as_slice(),
+            )
+        }
+    }
 }
 
 pub(super) fn workspace_label(root: &Path) -> String {

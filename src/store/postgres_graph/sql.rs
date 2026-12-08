@@ -98,6 +98,9 @@ const SCHEMA: &[&str] = &[
     )",
     "create index if not exists rustrag_graph_degree_rank
         on rustrag_graph_degree (workspace, degree desc, name collate \"C\")",
+    // The id of the workspace that owns the key (see `store::owner`); null for
+    // a graph written before the check, which its workspace adopts.
+    "alter table rustrag_graph_state add column if not exists owner text",
 ];
 
 /// Statements that speed up the name search but need the `pg_trgm`
@@ -121,9 +124,7 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
         Ok(runtime) => runtime,
         Err(error) => {
             let message = format!("cannot start the PostgreSQL graph runtime: {error}");
-            while let Ok(command) = rx.recv() {
-                reject(command, &message);
-            }
+            reject_until_shutdown(&rx, &message);
             return;
         }
     };
@@ -131,9 +132,7 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
         Ok(pool) => pool,
         Err(error) => {
             let message = redact_secret(&error.to_string(), &url);
-            while let Ok(command) = rx.recv() {
-                reject(command, &message);
-            }
+            reject_until_shutdown(&rx, &message);
             return;
         }
     };
@@ -143,9 +142,7 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
     });
     if let Err(error) = ready {
         let message = redact_secret(&error.to_string(), &url);
-        while let Ok(command) = rx.recv() {
-            reject(command, &message);
-        }
+        reject_until_shutdown(&rx, &message);
         return;
     }
     while let Ok(command) = rx.recv() {
@@ -200,7 +197,23 @@ pub(super) fn worker(url: String, workspace: String, rx: Receiver<Command>) {
             Command::Delete(reply) => {
                 let _ = reply.send(runtime.block_on(delete(&pool, &workspace)));
             }
+            Command::Claim(owner, fresh, reply) => {
+                let _ = reply.send(runtime.block_on(claim(&pool, &workspace, &owner, fresh)));
+            }
         }
+    }
+}
+
+/// Answer every command with `message` until the store shuts the thread down.
+///
+/// The store's `Drop` sends `Shutdown` and then joins the thread while it
+/// still holds the sender, so waiting for the channel to close would hang it.
+fn reject_until_shutdown(rx: &Receiver<Command>, message: &str) {
+    while let Ok(command) = rx.recv() {
+        if matches!(command, Command::Shutdown) {
+            break;
+        }
+        reject(command, message);
     }
 }
 
@@ -243,6 +256,9 @@ fn reject(command: Command, message: &str) {
         Command::Delete(reply) => {
             let _ = reply.send(Err(error()));
         }
+        Command::Claim(_, _, reply) => {
+            let _ = reply.send(Err(error()));
+        }
         Command::Shutdown => {}
     }
 }
@@ -255,18 +271,45 @@ async fn connect(url: &str) -> Result<PgPool> {
         .map_err(db_error)
 }
 
+/// Key of the advisory lock that serializes the schema statements.
+const SCHEMA_LOCK: i64 = 0x7275_7374_7261_6701;
+
+/// Create the tables, under a lock: two processes that create them together
+/// on an empty database fail on a duplicate catalog row (`pg_type`), and the
+/// loser would not start.
 async fn ensure_schema(pool: &PgPool) -> Result<()> {
+    let mut connection = pool.acquire().await.map_err(db_error)?;
+    sqlx::query("select pg_advisory_lock($1)")
+        .bind(SCHEMA_LOCK)
+        .execute(&mut *connection)
+        .await
+        .map_err(db_error)?;
+    let created = create_schema(&mut connection).await;
+    // The lock belongs to the connection, which goes back to the pool.
+    let unlocked = sqlx::query("select pg_advisory_unlock($1)")
+        .bind(SCHEMA_LOCK)
+        .execute(&mut *connection)
+        .await;
+    created?;
+    unlocked.map_err(db_error)?;
+    Ok(())
+}
+
+async fn create_schema(connection: &mut sqlx::PgConnection) -> Result<()> {
     for statement in SCHEMA {
         sqlx::query(statement)
-            .execute(pool)
+            .execute(&mut *connection)
             .await
             .map_err(db_error)?;
     }
     for statement in SEARCH_INDEX {
         // Optional: a role without CREATE on the database cannot install
-        // the extension, and two servers starting together may race on the
-        // index; the search works without it.
-        if sqlx::query(statement).execute(pool).await.is_err() {
+        // the extension; the search works without it.
+        if sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .is_err()
+        {
             break;
         }
     }
@@ -1099,6 +1142,49 @@ async fn write_changes(
     Ok(())
 }
 
+/// Make sure the graph key belongs to the workspace `owner`, and record it
+/// when the key has no owner.
+///
+/// Runs under the same lock as the degree upkeep, so a concurrent save of the
+/// key cannot slip between the check and the record. `fresh` is true when
+/// `meta.json` did not name the graph before.
+async fn claim(pool: &PgPool, workspace: &str, owner: &str, fresh: bool) -> Result<()> {
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    lock_degrees(&mut tx, workspace).await?;
+    let recorded: Option<Option<String>> =
+        sqlx::query_scalar("select owner from rustrag_graph_state where workspace = $1")
+            .bind(workspace)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db_error)?;
+    let recorded = recorded.flatten();
+    let holds_data: bool = sqlx::query_scalar(
+        "select exists (select 1 from rustrag_graph_occurrence where workspace = $1)
+             or exists (select 1 from rustrag_graph_relation where workspace = $1)",
+    )
+    .bind(workspace)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_error)?;
+    let store = format!("the graph key {workspace}");
+    if crate::store::owner::decide(&store, recorded.as_deref(), owner, fresh, holds_data)?
+        == crate::store::owner::Claim::Stamp
+    {
+        // Version 0 is what `read_version` reports without a row, so the
+        // first save still takes the full path and bumps it to 1.
+        sqlx::query(
+            "insert into rustrag_graph_state (workspace, version, owner) values ($1, 0, $2)
+             on conflict (workspace) do update set owner = excluded.owner",
+        )
+        .bind(workspace)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_error)?;
+    }
+    tx.commit().await.map_err(db_error)
+}
+
 async fn delete(pool: &PgPool, workspace: &str) -> Result<()> {
     let mut tx = pool.begin().await.map_err(db_error)?;
     for table in [
@@ -1707,6 +1793,9 @@ mod tests {
                 named("прокат 20"),
                 named("100%_мера"),
                 named("hub"),
+                // `b` has no entity of its own: a phantom, outside every degree.
+                named("a"),
+                named("c"),
                 ended,
             ];
             let mut relations = vec![
@@ -1727,7 +1816,7 @@ mod tests {
             };
             assert_eq!(
                 degree(pool.clone(), workspace.clone()).await,
-                expected(&[("a", 2), ("b", 2), ("hub", 3)])
+                expected(&[("a", 1), ("hub", 2)])
             );
 
             // A save that removes edges recounts only their ends.
@@ -1762,8 +1851,12 @@ mod tests {
                 expected(&[("a", 2), ("c", 1), ("hub", 2)])
             );
 
-            // Only names with an occurrence in force are listed.
-            assert_eq!(top_names(&pool, &workspace, 5, day).await.unwrap(), ["hub"]);
+            // Only names with an occurrence in force are listed: not `b`, a
+            // phantom, and not the ended entity.
+            assert_eq!(
+                top_names(&pool, &workspace, 5, day).await.unwrap(),
+                ["a", "hub", "c"]
+            );
 
             let search = |query: &str| {
                 let query = crate::store::graph_names::normalize(query);
@@ -1791,7 +1884,7 @@ mod tests {
             let mut sorted = names.clone();
             sorted.sort();
             assert_eq!(names, sorted);
-            assert_eq!(names.len(), 6);
+            assert_eq!(names.len(), 8);
 
             delete(&pool, &workspace).await.unwrap();
             assert!(degree(pool.clone(), workspace.clone()).await.is_empty());
@@ -1812,7 +1905,11 @@ mod tests {
             let relations: Vec<StoredRelation> = (0..100_000)
                 .map(|index| edge("hub", &format!("leaf{index}"), "d0"))
                 .collect();
-            save(&pool, &workspace, &[named("hub")], &relations)
+            // An edge to a phantom is not counted: a few leaves are entities,
+            // so the hub has a degree, and the rest stay phantoms.
+            let mut entities: Vec<StoredEntity> = vec![named("hub")];
+            entities.extend((0..5).map(|index| named(&format!("leaf{index}"))));
+            save(&pool, &workspace, &entities, &relations)
                 .await
                 .unwrap();
             let day = Date::parse("2024-01-01").unwrap();

@@ -25,6 +25,7 @@ pub mod ingest;
 pub mod maintenance;
 mod neo4j;
 mod ordinals;
+mod owner;
 pub mod persist;
 mod postgres;
 mod postgres_graph;

@@ -71,6 +71,8 @@ const PAYLOAD_INDEXES: [(&str, &str); 5] = [
     ("valid_from", "integer"),
     ("valid_to", "integer"),
 ];
+/// Collection metadata key that records the owning workspace id.
+const OWNER_KEY: &str = "rustrag_workspace";
 /// Visible ids per filtered scroll; bounds the JSON request body.
 const RETRIEVE_BATCH: usize = 512;
 /// Point ids per `has_id` sub-search of [`Client::search_within`].
@@ -133,8 +135,18 @@ pub(super) enum Command {
     ),
     /// Drop the collection; the reply says whether it existed.
     Delete(std::sync::mpsc::Sender<Result<bool>>),
+    /// Check that the collection belongs to the workspace with this id and
+    /// record the id when it has no owner; `true` when the collection exists.
+    Claim(ClaimRequest, std::sync::mpsc::Sender<Result<bool>>),
     /// Stop the thread.
     Shutdown,
+}
+
+/// The workspace that asks to own a collection.
+pub(super) struct ClaimRequest {
+    pub(super) owner: String,
+    /// `meta.json` did not name the collection when the workspace was opened.
+    pub(super) fresh: bool,
 }
 
 struct Client {
@@ -658,6 +670,59 @@ impl Client {
         Ok(true)
     }
 
+    /// Make sure this collection belongs to `request.owner`.
+    ///
+    /// The owner sits in the collection's own metadata, not in a point: a
+    /// point needs a vector and would be one more record to load and skip.
+    /// A collection that does not exist yet has no owner to protect; it is
+    /// stamped after the save that creates it (a second claim).
+    async fn claim(&self, request: &ClaimRequest) -> Result<bool> {
+        let Some(info) = self.collection_info().await? else {
+            return Ok(false);
+        };
+        let result = info.get("result");
+        let recorded = result
+            .and_then(|result| result.get("config"))
+            .and_then(|config| config.get("metadata"))
+            .and_then(|metadata| metadata.get(OWNER_KEY))
+            .and_then(Value::as_str);
+        let points = result
+            .and_then(|result| result.get("points_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let store = format!("Qdrant collection {}", self.collection);
+        if crate::store::owner::decide(&store, recorded, &request.owner, request.fresh, points > 0)?
+            == crate::store::owner::Claim::Stamp
+        {
+            self.stamp(&request.owner).await?;
+        }
+        Ok(true)
+    }
+
+    /// Write the owner into the collection metadata.
+    ///
+    /// A server that predates collection metadata answers with a client
+    /// error: the check then stays off for it, as it was.
+    async fn stamp(&self, owner: &str) -> Result<()> {
+        let request = self
+            .http
+            .patch(format!("{}{}", self.base, self.collection_path("")))
+            .json(&json!({ "metadata": { OWNER_KEY: owner } }));
+        let response = self.authorize(request).send().await.map_err(|error| {
+            Error::Message(format!(
+                "qdrant request to {} failed: {}",
+                redact_url(&self.base),
+                error.without_url()
+            ))
+        })?;
+        let status = response.status();
+        if status.is_success() || status.is_client_error() {
+            return Ok(());
+        }
+        let body = response.text().await.unwrap_or_default();
+        parse_response(status, &body).map(|_| ())
+    }
+
     async fn collection_exists(&self) -> Result<bool> {
         Ok(self
             .send_optional(self.authorize(self.http.get(format!(
@@ -830,18 +895,14 @@ fn worker(url: String, api_key: Option<String>, collection: String, rx: Receiver
         Ok(runtime) => runtime,
         Err(error) => {
             let message = format!("cannot start the Qdrant runtime: {error}");
-            while let Ok(command) = rx.recv() {
-                reject(command, &message);
-            }
+            reject_until_shutdown(&rx, &message);
             return;
         }
     };
     let client = match Client::new(&url, api_key.as_deref(), &collection) {
         Ok(client) => client,
         Err(error) => {
-            while let Ok(command) = rx.recv() {
-                reject(command, &error.to_string());
-            }
+            reject_until_shutdown(&rx, &error.to_string());
             return;
         }
     };
@@ -876,7 +937,21 @@ fn worker(url: String, api_key: Option<String>, collection: String, rx: Receiver
             Command::Delete(reply) => {
                 let _ = reply.send(runtime.block_on(client.delete_collection()));
             }
+            Command::Claim(request, reply) => {
+                let _ = reply.send(runtime.block_on(client.claim(&request)));
+            }
         }
+    }
+}
+
+/// Answer every command with `message` until the store shuts the thread down
+/// (its `Drop` joins the thread while it still holds the sender).
+fn reject_until_shutdown(rx: &Receiver<Command>, message: &str) {
+    while let Ok(command) = rx.recv() {
+        if matches!(command, Command::Shutdown) {
+            break;
+        }
+        reject(command, message);
     }
 }
 
@@ -908,6 +983,9 @@ fn reject(command: Command, message: &str) {
             let _ = reply.send(Err(error()));
         }
         Command::Delete(reply) => {
+            let _ = reply.send(Err(error()));
+        }
+        Command::Claim(_, reply) => {
             let _ = reply.send(Err(error()));
         }
         Command::Shutdown => {}

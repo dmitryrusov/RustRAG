@@ -27,6 +27,21 @@ All notable changes to RustRAG are documented here.
   (without `/tokenize`, by RustRAG's own, larger, count). Ranking is not changed; `/query` reports
   `context_fit` when it cut. `/query/data` is not cut. New setting `llm.context_tokens`.
 
+### External stores
+
+- A Qdrant collection and a PostgreSQL graph key belong to one workspace. Both are named after the
+  workspace, so two workspaces with the same name (the same directory name under another root, or a
+  renamed workspace whose old name was reused) wrote into one store, and the second save deleted the
+  first one's points and rows. A file workspace now has a random `workspace_id` in `meta.json`; its
+  first save records the id in the collection metadata and in `rustrag_graph_state.owner`. A save
+  by another workspace stops with an error before anything is written. A store without an owner
+  record, written by an earlier release, is taken over only by a workspace that already names it in
+  `meta.json`; a workspace that has never saved to it must find it empty. `RUSTRAG_ADOPT_STORES=1`
+  replaces a stale record. Neo4j and PostgreSQL record stores keep no owner record.
+- The PostgreSQL graph creates its tables under an advisory lock. Two processes creating them on an
+  empty database failed on a duplicate catalog row, and the store that failed hung when it was
+  dropped. A store whose connection fails now stops cleanly on drop (the same for Qdrant).
+
 ### Server settings
 
 - The `Сервер` tab of the admin page holds every setting the server reads from its

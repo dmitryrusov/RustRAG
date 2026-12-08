@@ -8,6 +8,7 @@ use crate::bm25::{Analysis, Bm25Index, Bm25Params};
 use crate::edition::{Date, DocumentMeta};
 use crate::error::{Error, Result};
 use crate::store::graph::GraphStore;
+use crate::store::owner::Ownership;
 use crate::store::postgres::{Loaded, PgStore, Snapshot};
 use crate::store::qdrant::QdrantStore;
 use crate::store::records::{
@@ -110,6 +111,8 @@ pub struct Workspace {
     pub(super) postgres: Option<PgStore>,
     pub(super) qdrant: Option<QdrantStore>,
     pub(super) graph: Option<GraphStore>,
+    /// The id that claims the external stores; set by the file backend only.
+    pub(super) owner: Option<Ownership>,
     /// Candidate limit when the workspace was opened for an approximate query.
     ///
     /// `Some` means the vectors were deliberately not loaded; a query must use
@@ -160,6 +163,7 @@ impl Workspace {
             postgres: None,
             qdrant: None,
             graph: None,
+            owner: None,
             ann_limit: None,
             read_only: false,
         })
@@ -1281,6 +1285,9 @@ impl Workspace {
                     .into(),
             ));
         }
+        // Both stores are claimed before either is written: a workspace that
+        // would overwrite another one's data must not leave half of it done.
+        self.claim_stores()?;
         if let Some(graph) = &self.graph {
             graph.save(&self.entities, &self.relations)?;
         }
@@ -1297,10 +1304,60 @@ impl Workspace {
                 &mut ledger,
             )?;
         }
+        self.stamp_created_collection()?;
         if let Some(store) = &self.postgres {
             return store.save(Box::new(Snapshot::of(self)?));
         }
         self.save_files()
+    }
+
+    /// Check that the external stores belong to this workspace, and record the
+    /// workspace id in the ones that have no owner yet (see `store::owner`).
+    ///
+    /// Done once per store and process; the id is first written to
+    /// `meta.json`, so a crash after the stamp cannot lose it.
+    fn claim_stores(&self) -> Result<()> {
+        let Some(owner) = &self.owner else {
+            return Ok(());
+        };
+        let graph_open = self.graph.is_some() && !owner.graph_claimed();
+        let vectors_open = self.qdrant.is_some() && !owner.vectors_claimed();
+        if !graph_open && !vectors_open {
+            return Ok(());
+        }
+        super::file::persist_workspace_id(&self.root, owner)?;
+        let id = owner.id();
+        if let Some(graph) = &self.graph {
+            if !owner.graph_claimed() {
+                graph.claim(&id, owner.fresh_graph)?;
+                owner.mark_graph_claimed();
+            }
+        }
+        if let Some(qdrant) = &self.qdrant {
+            if !owner.vectors_claimed() {
+                // A collection that does not exist yet is stamped after the
+                // save that creates it.
+                if qdrant.claim(&id, owner.fresh_vectors)? {
+                    owner.mark_vectors_claimed();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Record the workspace id in a collection that this save created.
+    fn stamp_created_collection(&self) -> Result<()> {
+        let (Some(owner), Some(qdrant)) = (&self.owner, &self.qdrant) else {
+            return Ok(());
+        };
+        if owner.vectors_claimed() {
+            return Ok(());
+        }
+        // The collection exists now unless the workspace has no vectors.
+        if qdrant.claim(&owner.id(), false)? {
+            owner.mark_vectors_claimed();
+        }
+        Ok(())
     }
 
     fn vector_search_terms(&self, terms: &[String], top_k: usize, as_of: Date) -> Vec<StoredHit> {
